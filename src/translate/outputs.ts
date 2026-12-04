@@ -3,7 +3,7 @@
 // The source of each translation is kept in a plugin pref keyed by library and item key. It does not
 // sync between computers yet; the 椰子译文 tag and the -dual / -mono file name still mark them.
 import { OUTPUT_TAGS, t } from '../i18n/index.ts'
-import type { Mode } from '../api/pdf.ts'
+import type { Mode, TaskGlossary } from '../api/pdf.ts'
 import { pref, setPref } from '../env.ts'
 import { randomToken } from '../auth/pkce.ts'
 import { safeFilename } from './filename.ts'
@@ -17,6 +17,16 @@ export interface OutputMeta {
   model: string
   taskId: string
   at: string
+  /** the glossaries the task used; null: none; absent: saved before they were recorded */
+  glossary?: TaskGlossary | null
+}
+
+/** An earlier task to take a mode from, and the glossaries it used as far as its translation recorded them. */
+export interface Reuse {
+  taskId: string
+  glossary?: TaskGlossary | null
+  /** already known to have used the glossaries in use now */
+  checked?: boolean
 }
 
 const ref = (item: ZoteroItem) => `${item.libraryID}/${item.key}`
@@ -74,16 +84,16 @@ export function existingOutput(pdf: ZoteroItem, mode: Mode, lang: string): Zoter
 /**
  * The task behind a translation of `pdf` in the other mode, which already rendered this one too:
  * every task makes both. Only once per task and mode, so deleting the fetched copy and asking again
- * translates afresh.
+ * translates afresh. Whether it used the glossaries in use now is checked when the job runs.
  */
-export function reusableTask(pdf: ZoteroItem, mode: Mode, lang: string, model: string): string | null {
+export function reusableTask(pdf: ZoteroItem, mode: Mode, lang: string, model: string): Reuse | null {
   const all = Object.values(readAll())
   const other = outputsOf(pdf).findLast(
     (o) => o.meta.mode !== mode && o.meta.lang === lang && o.meta.model === model && o.meta.taskId,
   )
   if (!other) return null
-  const taskId = other.meta.taskId
-  return all.some((m) => m.taskId === taskId && m.mode === mode) ? null : taskId
+  const { taskId, glossary } = other.meta
+  return all.some((m) => m.taskId === taskId && m.mode === mode) ? null : { taskId, glossary }
 }
 
 /** The PDF a translation was made from: as recorded, else the first other PDF under the same parent. */

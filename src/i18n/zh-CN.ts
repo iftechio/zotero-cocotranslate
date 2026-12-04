@@ -34,13 +34,15 @@ export const zhCN = {
   /* ---------- item context menu, reader toolbar menu ---------- */
   /** the submenu's label when several items are selected */
   menuCount: (n: number) => `椰子翻译（${n} 篇）`,
-  menuIsOutput: '这是椰子译文，不能再翻译',
+  menuIsOutput: '这是椰子译文',
   menuOpenSourcePdf: '打开原文 PDF',
   menuNoPdfItem: '这个条目没有 PDF 附件',
   menuNotPdf: '这不是 PDF',
   menuNoPdfAll: '选中的条目都没有可翻译的 PDF',
   /** shown right of 双语对照版 when that translation exists; clicking opens it */
   menuOpenExisting: '打开已有',
+  /** on a translated paper or on a translation; also the button that confirms it */
+  retranslate: '重新翻译',
 
   /* ---------- why a selected item was left out ---------- */
   skipNoPdf: '没有 PDF 附件',
@@ -76,10 +78,15 @@ export const zhCN = {
   cancelNoRefund: '取消后，已经用掉的额度不退。',
   keepTranslating: '继续翻译',
   cancelTranslation: '取消翻译',
+  /** asked of subscribers before re-translating */
+  retranslateCharge: '重新翻译会再扣一次额度。',
   done: '翻译完成',
   /** the translation of a PDF without a parent item */
   addedToLibrary: (m: Mode) => `${MODE[m]} PDF 已添加到文库`,
   addedUnderItem: (m: Mode) => `${MODE[m]} PDF 已添加至原条目下`,
+  /** after a re-translation, what became of the translation it replaced */
+  oldTrashed: '旧译文已移到回收站',
+  oldKept: '旧译文有批注，已保留',
   showInLibrary: '在文库中显示',
   noChargeAfterRetries: (n: number) => `已重试 ${n} 次。这次失败不扣额度。`,
   noCharge: '这次失败不扣额度。',
@@ -204,6 +211,16 @@ export const zhCN = {
   modelAfterLogin: '登录后可选',
   modelNeedsPlan: (plan: string) => `当前模型需 ${plan} 套餐`,
   modelMaintenance: '当前模型维护中，请切换其他模型',
+  glossariesTitle: '术语表',
+  /** under a glossary's name */
+  termCount: (n: number) => `${n.toLocaleString('zh-CN')} 条`,
+  noGlossaries: '还没有术语表',
+  /** links to the web's glossary page */
+  manageOnWeb: '在网页上管理',
+  createOnWeb: '在网页上新建',
+  glossariesUnavailable: '术语表暂时获取不到。',
+  /** switching a glossary on or off did not reach the server */
+  glossarySaveFailed: '保存失败，请重试。',
   outputsTitle: '译文',
   autoOpen: '完成后自动打开',
   tagOutputs: (tag: string) => `给译文加标签「${tag}」`,

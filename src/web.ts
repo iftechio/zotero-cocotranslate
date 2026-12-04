@@ -5,6 +5,9 @@ import { generateAuthCode } from './api/account.ts'
 import { isSignedIn } from './auth/session.ts'
 import { log, webURL } from './env.ts'
 
+/** The web's glossary page: entries, import and export live there. */
+export const GLOSSARY_PAGE = '/glossaries'
+
 export async function openWebPage(path: string): Promise<void> {
   const url = new URL(webURL(path))
   if (isSignedIn()) {

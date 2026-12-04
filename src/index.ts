@@ -4,6 +4,7 @@ import { watchAccount } from './account.ts'
 import { registerCallbackEndpoint, unregisterCallbackEndpoint, startLogin } from './auth/login.ts'
 import { isSignedIn, loadSession, signOut } from './auth/session.ts'
 import { log, webLocale } from './env.ts'
+import { watchGlossaries } from './glossaries.ts'
 import { setLocale } from './i18n/index.ts'
 import { loadPlans } from './settings.ts'
 import * as jobs from './translate/jobs.ts'
@@ -23,7 +24,7 @@ const hooks = {
     log(`starting ${__VERSION__}${__DEV__ ? ' (dev)' : ''} in ${webLocale()}`)
     registerCallbackEndpoint()
     await loadSession()
-    cleanups.push(watchJobs(), watchToolbar(), watchAccount())
+    cleanups.push(watchJobs(), watchToolbar(), watchAccount(), watchGlossaries())
     void loadPlans()
     try {
       await registerSettingsPane()

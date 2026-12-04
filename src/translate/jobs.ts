@@ -4,7 +4,12 @@
 //                                           ↘ fail / cancelled
 //
 // A job can also start at fetch, taking the other mode from an earlier task (every task renders
-// both), or be a skip: a row in a multi-item list saying why that item was left out.
+// both) when that task used the glossaries in use now, or be a skip: a row in a multi-item list
+// saying why that item was left out.
+//
+// A re-translation is a new task that skips the translation cache, even though the translation
+// exists; subscribers confirm it first (it is charged again). When it is done, the translation it
+// replaces goes to the trash unless it has annotations.
 //
 // Jobs that reached the server (have a taskId) are saved in a pref, so a Zotero restart picks them
 // up again and still saves the result.
@@ -17,21 +22,35 @@ import {
   retryTask,
   type Mode,
   type PdfTask,
+  type TaskGlossary,
 } from '../api/pdf.ts'
 import { isSubscriber } from '../account.ts'
 import { randomToken } from '../auth/pkce.ts'
 import { isSignedIn, LoginRequired, onSessionChange } from '../auth/session.ts'
 import { log, pref, setPref } from '../env.ts'
+import { loadGlossaries } from '../glossaries.ts'
 import { modelName, modelTier } from '../settings.ts'
 import { admitFailure, MAX_MB, MAX_PAGES, runFailure, type Failure, type FailureFacts } from './errors.ts'
 import { filenameFromDisposition, filenameFromSignedURL, resultFilename } from './filename.ts'
-import { saveOutput } from './outputs.ts'
+import { sameSelection, selectionFor } from './glossary-selection.ts'
+import { existingOutput, saveOutput, type Reuse } from './outputs.ts'
 import { uploadPdf, UploadError } from './upload.ts'
 
 /** why an item of a multi-item selection was left out */
 export type SkipReason = 'noPdf' | 'isOutput' | 'notPdf' | 'exists'
 
-export type Stage = 'login' | 'upload' | 'queue' | 'translate' | 'fetch' | 'save' | 'done' | 'fail' | 'cancelled' | 'skip'
+export type Stage =
+  | 'confirm'
+  | 'login'
+  | 'upload'
+  | 'queue'
+  | 'translate'
+  | 'fetch'
+  | 'save'
+  | 'done'
+  | 'fail'
+  | 'cancelled'
+  | 'skip'
 export const RUNNING: ReadonlySet<Stage> = new Set(['upload', 'queue', 'translate', 'fetch', 'save'])
 
 export interface Job {
@@ -60,6 +79,18 @@ export interface Job {
   resultID?: number
   /** fetching this mode from an earlier task instead of translating */
   reusedFrom?: string
+  /** the earlier task used the glossaries in use now */
+  reuseChecked?: boolean
+  /** the glossaries the task used, saved with the result; undefined: not known yet */
+  glossary?: TaskGlossary | null
+  /** a new task even though the translation exists, without the translation cache */
+  retranslate?: boolean
+  /** the translation this one replaces */
+  replaces?: number
+  /** a re-translation: the paper's translation in the other mode when it was asked for, replaced from the same task */
+  alsoReplaces?: number
+  /** what became of it when this one was saved */
+  replaced?: 'trashed' | 'kept'
   /** why a skipped item was left out, and the translation it already has */
   skipWhy?: SkipReason
   existingID?: number
@@ -67,6 +98,8 @@ export interface Job {
 
 const POLL_MS = 2500
 const OFFLINE_POLL_MS = 5000
+/** a selection of several papers checks the glossaries once */
+const GLOSSARY_MAX_AGE_MS = 10_000
 
 const jobs: Job[] = []
 const aborts = new Map<string, AbortController>()
@@ -108,6 +141,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 function waitForSignIn(signal: AbortSignal): Promise<void> {
   if (isSignedIn()) return Promise.resolve()
+  if (signal.aborted) return Promise.reject(signal.reason)
   return new Promise((resolve, reject) => {
     const off = onSessionChange((signedIn) => {
       if (!signedIn) return
@@ -129,12 +163,13 @@ export function titleOf(item: ZoteroItem): string {
 
 /** A translation of this PDF into this mode and language that has not ended yet. */
 export function activeJob(pdfID: number, mode: Mode, lang: string): Job | undefined {
-  return jobs.find((j) => j.pdfID === pdfID && j.mode === mode && j.lang === lang && (RUNNING.has(j.stage) || j.stage === 'login'))
+  return jobs.find(
+    (j) => j.pdfID === pdfID && j.mode === mode && j.lang === lang && (RUNNING.has(j.stage) || j.stage === 'login' || j.stage === 'confirm'),
+  )
 }
 
-/** Translates `pdf`, or with `reuseTask` downloads this mode from that earlier task. */
-export function startJob(pdf: ZoteroItem, mode: Mode, lang: string, model: string, reuseTask?: string | null): Job {
-  const job: Job = {
+function newJob(pdf: ZoteroItem, mode: Mode, lang: string, model: string): Job {
+  return {
     id: randomToken(8),
     pdfID: pdf.id,
     title: titleOf(pdf),
@@ -143,22 +178,61 @@ export function startJob(pdf: ZoteroItem, mode: Mode, lang: string, model: strin
     mode,
     lang,
     model,
-    stage: !isSignedIn() ? 'login' : reuseTask ? 'fetch' : 'upload',
+    stage: isSignedIn() ? 'upload' : 'login',
     fraction: 0,
     retries: 0,
     maxRetries: 3,
     offline: false,
     confirmCancel: false,
   }
-  if (reuseTask) {
-    job.taskId = reuseTask
-    job.reusedFrom = reuseTask
-    log(`taking ${mode} from task ${reuseTask} for item ${pdf.id}`)
+}
+
+/**
+ * Translates `pdf`, or with `reuse` downloads this mode from that earlier task. `replaces`: the
+ * translation the result takes the place of.
+ */
+export function startJob(pdf: ZoteroItem, mode: Mode, lang: string, model: string, reuse?: Reuse | null, replaces?: number): Job {
+  const job = newJob(pdf, mode, lang, model)
+  job.replaces = replaces
+  if (reuse) {
+    job.taskId = reuse.taskId
+    job.reusedFrom = reuse.taskId
+    job.glossary = reuse.glossary
+    job.reuseChecked = reuse.checked
+    if (job.stage !== 'login') job.stage = 'fetch'
+    log(`taking ${mode} from task ${reuse.taskId} for item ${pdf.id}`)
   }
   jobs.push(job)
   changed()
   void run(job)
   return job
+}
+
+/** Translates `pdf` again, in place of the translation `replaces`; subscribers confirm first. */
+export function startRetranslate(pdf: ZoteroItem, mode: Mode, lang: string, model: string, replaces: number): Job {
+  const job = newJob(pdf, mode, lang, model)
+  job.retranslate = true
+  job.replaces = replaces
+  job.alsoReplaces = existingOutput(pdf, otherMode(mode), lang)?.id
+  if (isSubscriber()) job.stage = 'confirm'
+  jobs.push(job)
+  changed()
+  if (job.stage !== 'confirm') void run(job)
+  return job
+}
+
+export function confirmRetranslate(job: Job): void {
+  if (job.stage !== 'confirm') return
+  update(job, { stage: isSignedIn() ? 'upload' : 'login' })
+  void run(job)
+}
+
+/** Not confirmed: as if it had never been asked for. */
+export function dropRetranslate(job: Job): void {
+  const i = jobs.indexOf(job)
+  if (job.stage !== 'confirm' || i < 0) return
+  jobs.splice(i, 1)
+  changed()
 }
 
 /**
@@ -195,6 +269,11 @@ class DownloadError extends Error {
   }
 }
 
+const otherMode = (m: Mode): Mode => (m === 'dual' ? 'mono' : 'dual')
+
+/** No answer from the server, or not now: worth asking again rather than giving up on it. */
+const isTransient = (e: unknown) => e instanceof ApiError && (e.isNetwork || e.status >= 500 || e.status === 429)
+
 /** The earlier task, or its file in storage, is no longer there to take a mode from. */
 const isGone = (e: unknown) =>
   (e instanceof ApiError && !e.isNetwork && e.status < 500 && e.status !== 429) || (e instanceof DownloadError && e.status < 500)
@@ -209,11 +288,24 @@ async function run(job: Job): Promise<void> {
   try {
     for (;;) {
       try {
+        // a job with a task can wait for sign-in at fetch, which follow() does not ask the server about
+        if (job.taskId && !isSignedIn()) throw new LoginRequired()
+        if (job.reusedFrom && !job.reuseChecked) {
+          const same = await sameGlossaries(job)
+          if (signal.aborted) return
+          if (!same) {
+            log(`not taking ${job.mode} from task ${job.reusedFrom}: glossaries differ or are unknown`)
+            update(job, { taskId: undefined, reusedFrom: undefined, glossary: undefined, stage: 'upload', fraction: 0 })
+            continue
+          }
+          job.reuseChecked = true
+        }
         if (!job.taskId) await admit(job, signal)
         if (job.taskId) await follow(job, signal)
         return
       } catch (e) {
         if (e instanceof LoginRequired) {
+          if (signal.aborted) return
           update(job, { stage: 'login' })
           await waitForSignIn(signal)
           // with a task, pick it up where it is
@@ -222,7 +314,7 @@ async function run(job: Job): Promise<void> {
         }
         if (job.reusedFrom && !signal.aborted && isGone(e)) {
           log(`cannot take ${job.mode} from task ${job.reusedFrom}: ${String(e)}`)
-          update(job, { taskId: undefined, reusedFrom: undefined, stage: 'upload', fraction: 0 })
+          update(job, { taskId: undefined, reusedFrom: undefined, glossary: undefined, stage: 'upload', fraction: 0 })
           continue
         }
         throw e
@@ -238,6 +330,24 @@ async function run(job: Job): Promise<void> {
     }
   } finally {
     aborts.delete(job.id)
+  }
+}
+
+/**
+ * Whether the earlier task of a reuse used the glossaries a new task would use now. Its
+ * translation's record says which it used; one saved before they were recorded asks the server.
+ * False when the server says it cannot tell. Offline or a server error throws, so the job fails and
+ * Retry asks again instead of paying for a new task.
+ */
+async function sameGlossaries(job: Job): Promise<boolean> {
+  try {
+    const current = selectionFor(await loadGlossaries(GLOSSARY_MAX_AGE_MS), job.lang)
+    if (job.glossary === undefined) job.glossary = (await getTask(job.reusedFrom!)).glossary ?? null
+    return sameSelection(job.glossary?.glossaries, current)
+  } catch (e) {
+    if (e instanceof LoginRequired || isTransient(e)) throw e
+    log(`glossaries of task ${job.reusedFrom}: ${String(e)}`)
+    return false
   }
 }
 
@@ -257,8 +367,13 @@ async function admit(job: Job, signal: AbortSignal): Promise<void> {
   const bytes = await IOUtils.read(path)
   const objectKey = await uploadPdf(job.filename, bytes, (f) => update(job, { fraction: f }), signal)
   if (signal.aborted) return
-  const task = await createTask(objectKey, job.filename, { sourceLang: 'auto', targetLang: job.lang, model: job.model })
-  log(`task ${task.id} created for item ${job.pdfID} (${job.mode})`)
+  const task = await createTask(objectKey, job.filename, {
+    sourceLang: 'auto',
+    targetLang: job.lang,
+    model: job.model,
+    ...(job.retranslate ? { retranslate: true } : {}),
+  })
+  log(`task ${task.id} created for item ${job.pdfID} (${job.mode}${job.retranslate ? ', again' : ''})`)
   update(job, { taskId: task.id })
   applyTask(job, task)
 }
@@ -276,6 +391,7 @@ async function pageCount(pdf: ZoteroItem): Promise<number | null> {
 
 function applyTask(job: Job, task: PdfTask): void {
   const patch: Partial<Job> = { offline: false, retries: task.retryCount ?? job.retries, maxRetries: task.maxRetries ?? job.maxRetries }
+  if (task.glossary !== undefined) patch.glossary = task.glossary
   switch (task.status) {
     case 'PENDING':
       Object.assign(patch, { stage: 'queue', ahead: task.queuePosition?.position, waitSec: task.queuePosition?.estimatedWaitTime })
@@ -325,10 +441,45 @@ async function follow(job: Job, signal: AbortSignal): Promise<void> {
   update(job, { stage: 'save' })
   const pdf = Zotero.Items.get(job.pdfID)
   if (!pdf) throw new Error('source item is gone')
-  const att = await saveOutput(pdf, filename, bytes, { mode: job.mode, lang: job.lang, model: job.model, taskId: job.taskId! })
+  const att = await saveOutput(pdf, filename, bytes, {
+    mode: job.mode,
+    lang: job.lang,
+    model: job.model,
+    taskId: job.taskId!,
+    glossary: job.glossary,
+  })
   log(`saved ${filename} as item ${att.id}`)
-  update(job, { stage: 'done', resultID: att.id })
+  const replaced = job.replaces ? await retire(job.replaces) : undefined
+  update(job, { stage: 'done', resultID: att.id, replaced })
+  if (job.retranslate) replaceOtherMode(job, pdf)
   if (pref('autoOpen', false)) void Zotero.Reader.open(att.id)
+}
+
+/** Moves a replaced translation to the trash, unless it has annotations. */
+async function retire(id: number): Promise<Job['replaced']> {
+  const old = Zotero.Items.get(id)
+  if (!old || old.deleted) return undefined
+  try {
+    if (old.getAnnotations().length) return 'kept'
+    await Zotero.Items.trashTx([id])
+    log(`moved replaced translation ${id} to the trash`)
+    return 'trashed'
+  } catch (e) {
+    Zotero.logError(e)
+    return undefined
+  }
+}
+
+/**
+ * The re-translation rendered the other mode too: the paper's translation in that mode and language,
+ * as it was when the re-translation was asked for, is replaced from the same task without
+ * translating again.
+ */
+function replaceOtherMode(job: Job, pdf: ZoteroItem): void {
+  const old = job.alsoReplaces ? Zotero.Items.get(job.alsoReplaces) : null
+  const mode = otherMode(job.mode)
+  if (!old || old.deleted || !job.taskId || activeJob(pdf.id, mode, job.lang)) return
+  startJob(pdf, mode, job.lang, job.model, { taskId: job.taskId, glossary: job.glossary, checked: true }, old.id)
 }
 
 /** Subscribers confirm first because used quota is not refunded; free users cancel at once, like on the web. */
@@ -407,12 +558,16 @@ interface SavedJob {
   model: string
   taskId: string
   reusedFrom?: string
+  reuseChecked?: boolean
+  retranslate?: boolean
+  replaces?: number
+  alsoReplaces?: number
 }
 
 function persist(): void {
   const saved: SavedJob[] = jobs
     .filter((j) => j.taskId && (RUNNING.has(j.stage) || j.stage === 'login'))
-    .map(({ id, pdfID, title, filename, mode, lang, model, taskId, reusedFrom }) => ({
+    .map(({ id, pdfID, title, filename, mode, lang, model, taskId, reusedFrom, reuseChecked, retranslate, replaces, alsoReplaces }) => ({
       id,
       pdfID,
       title,
@@ -422,6 +577,10 @@ function persist(): void {
       model,
       taskId: taskId!,
       reusedFrom,
+      reuseChecked,
+      retranslate,
+      replaces,
+      alsoReplaces,
     }))
   setPref('activeJobs', JSON.stringify(saved))
 }

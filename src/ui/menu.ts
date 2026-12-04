@@ -1,9 +1,10 @@
-// 椰子翻译 ▸ 双语对照版 / 纯译文版, in the item context menu and behind the reader's toolbar button.
+// 椰子翻译 ▸ 双语对照版 / 纯译文版 / 重新翻译, in the item context menu and behind the reader's
+// toolbar button.
 import type { Mode } from '../api/pdf.ts'
 import { t } from '../i18n/index.ts'
 import { model, targetLang } from '../settings.ts'
-import { existingOutput, isOutput, reusableTask, sourceOf } from '../translate/outputs.ts'
-import { activeJob, addSkipped, startJob, type SkipReason } from '../translate/jobs.ts'
+import { existingOutput, isOutput, outputMeta, outputsOf, reusableTask, sourceOf } from '../translate/outputs.ts'
+import { activeJob, addSkipped, startJob, startRetranslate, type SkipReason } from '../translate/jobs.ts'
 import { xul } from './dom.ts'
 import { showPopup } from './popup.ts'
 import { openSettings } from './settings-pane.ts'
@@ -83,6 +84,43 @@ export function translate(items: ZoteroItem[], mode: Mode, as?: { lang: string; 
   if (listed) showPopup()
 }
 
+interface Redo {
+  pdf: ZoteroItem
+  mode: Mode
+  lang: string
+  /** the translation the new one replaces */
+  replaces: number
+}
+
+/**
+ * What 重新翻译 on `item` redoes. On a translation: that one, in its language and mode; one saved on
+ * another computer has no record of its language here, so none. On a paper or its PDF: its latest
+ * translation into the target language; none, no 重新翻译.
+ */
+function redoOf(item: ZoteroItem): Redo | null {
+  if (item.isAttachment() && isOutput(item)) {
+    const pdf = sourceOf(item)
+    const meta = outputMeta(item)
+    return pdf && meta ? { pdf, mode: meta.mode, lang: meta.lang, replaces: item.id } : null
+  }
+  const { pdfs, skipped } = resolve([item])
+  if (pdfs.length !== 1 || skipped.length) return null
+  const pdf = pdfs[0]!
+  const lang = targetLang()
+  const latest = outputsOf(pdf).findLast((o) => o.meta.lang === lang)
+  return latest ? { pdf, mode: latest.meta.mode, lang, replaces: latest.item.id } : null
+}
+
+/** A new task with the current model and glossaries, even if nothing changed; the old translation stays until it is done. */
+export function retranslate(item: ZoteroItem): void {
+  const redo = redoOf(item)
+  if (!redo) return
+  const { pdf, mode, lang, replaces } = redo
+  // already under way, or waiting to be confirmed: it is in the list
+  if (!activeJob(pdf.id, mode, lang)) startRetranslate(pdf, mode, lang, model(), replaces)
+  showPopup()
+}
+
 export function openSource(output: ZoteroItem): void {
   const src = sourceOf(output)
   if (src) void Zotero.Reader.open(src.id)
@@ -102,6 +140,7 @@ export function fillMenu(popup: Element, items: ZoteroItem[]): void {
   if (single && single.isAttachment() && isOutput(single)) {
     item({ label: t.menuIsOutput, disabled: 'true' })
     if (sourceOf(single)) item({ label: t.menuOpenSourcePdf }, () => openSource(single))
+    if (redoOf(single)) item({ label: t.retranslate }, () => retranslate(single))
     return
   }
   if (pdfs.length === 0) {
@@ -117,6 +156,10 @@ export function fillMenu(popup: Element, items: ZoteroItem[]): void {
     item(attrs, () => translate(items, mode))
   }
   popup.append(xul(doc, 'menuseparator'))
+  if (single && redoOf(single)) {
+    item({ label: t.retranslate }, () => retranslate(single))
+    popup.append(xul(doc, 'menuseparator'))
+  }
   item({ label: t.settings }, openSettings)
 }
 

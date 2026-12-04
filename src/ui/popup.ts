@@ -6,11 +6,13 @@ import { isSubscriber } from '../account.ts'
 import { isLoginPending, onLoginStateChange } from '../auth/login.ts'
 import { t } from '../i18n/index.ts'
 import { FAILURES, failureTitle } from '../translate/errors.ts'
-import { queueText } from '../translate/format.ts'
+import { queueText, repeatedPdfs } from '../translate/format.ts'
 import {
   allJobs,
   askCancel,
   cancel,
+  confirmRetranslate,
+  dropRetranslate,
   dropWaitingForLogin,
   forgetFinished,
   keepGoing,
@@ -82,6 +84,40 @@ export function bar(doc: Document, job: Job): HTMLElement {
   )
 }
 
+/** After a re-translation: what became of the translation it replaced. */
+function replacedText(job: Job): string | null {
+  return job.replaced === 'trashed' ? t.oldTrashed : job.replaced === 'kept' ? t.oldKept : null
+}
+
+/** Subscribers confirm a re-translation, like a cancel: the same box, one sentence and two buttons. */
+function retranslateConfirm(doc: Document, job: Job, sm: boolean): HTMLElement {
+  const size = sm ? ' sm' : ''
+  return h(
+    doc,
+    'div',
+    { class: 'confirm' },
+    t.retranslateCharge,
+    h(
+      doc,
+      'div',
+      { class: 'acts' },
+      h(
+        doc,
+        'button',
+        {
+          class: `btn${size}`,
+          onclick: () => {
+            dropRetranslate(job)
+            if (!allJobs().length) close(true)
+          },
+        },
+        t.cancel,
+      ),
+      h(doc, 'button', { class: `btn pri${size}`, onclick: () => confirmRetranslate(job) }, t.retranslate),
+    ),
+  )
+}
+
 function openResult(job: Job): void {
   if (job.resultID) void Zotero.Reader.open(job.resultID)
 }
@@ -109,6 +145,7 @@ export function failActions(doc: Document, job: Job): HTMLElement[] {
 
 function card(doc: Document, job: Job): HTMLElement[] {
   const fn = h(doc, 'div', { class: 'fn', title: job.title }, job.title)
+  if (job.stage === 'confirm') return [fn, retranslateConfirm(doc, job, false)]
   if (job.stage === 'login') {
     const waiting = isLoginPending()
     return [
@@ -150,7 +187,7 @@ function card(doc: Document, job: Job): HTMLElement[] {
     return [
       h(doc, 'div', { class: 'st ok' }, t.done),
       fn,
-      h(doc, 'div', { class: 'sub' }, job.standalone ? t.addedToLibrary(job.mode) : t.addedUnderItem(job.mode)),
+      h(doc, 'div', { class: 'sub' }, replacedText(job) ?? (job.standalone ? t.addedToLibrary(job.mode) : t.addedUnderItem(job.mode))),
       h(
         doc,
         'div',
@@ -190,16 +227,19 @@ function card(doc: Document, job: Job): HTMLElement[] {
   ]
 }
 
-function row(doc: Document, job: Job): HTMLElement {
-  let status: string
+/** `showMode`: the same PDF has another row, so this one says which mode it is. */
+function row(doc: Document, job: Job, showMode: boolean): HTMLElement {
+  let status: string | null
   let cls = ''
   let action: HTMLElement | null = null
-  if (job.stage === 'login') status = t.waitingLogin
+  if (job.stage === 'confirm') status = null
+  else if (job.stage === 'login') status = t.waitingLogin
   else if (RUNNING.has(job.stage)) {
     status = progressText(job)
     action = h(doc, 'button', { class: 'btn sm', onclick: () => askCancel(job) }, t.cancel)
   } else if (job.stage === 'done') {
-    status = t.finished
+    const replaced = replacedText(job)
+    status = replaced ? `${t.finished}${t.dot}${replaced}` : t.finished
     cls = 'ok'
     action = h(doc, 'button', { class: 'btn sm', onclick: () => openResult(job) }, t.open)
   } else if (job.stage === 'fail' && job.failure) {
@@ -210,14 +250,16 @@ function row(doc: Document, job: Job): HTMLElement {
     status = t.skippedRow(job.skipWhy ? skipText(job.skipWhy) : '')
     if (job.existingID) action = h(doc, 'button', { class: 'btn sm', onclick: () => void Zotero.Reader.open(job.existingID!) }, t.open)
   } else status = t.cancelled
+  if (showMode && status !== null) status = `${t.modeVersion(job.mode)}${t.dot}${status}`
   return h(
     doc,
     'div',
     { class: 'row' },
     h(doc, 'div', { class: 't', title: job.title }, job.title),
     h(doc, 'div', { class: 'a' }, action),
-    h(doc, 'div', { class: `s ${cls}` }, status),
+    status === null ? null : h(doc, 'div', { class: `s ${cls}` }, status),
     RUNNING.has(job.stage) ? bar(doc, job) : null,
+    job.stage === 'confirm' ? retranslateConfirm(doc, job, true) : null,
     job.confirmCancel
       ? h(
           doc,
@@ -338,6 +380,7 @@ function renderIn(win: Window): void {
   const jobs = allJobs()
   if (!open || (jobs.length === 0 && !emptyCard)) return
   const running = jobs.filter((j) => RUNNING.has(j.stage)).length
+  const repeated = repeatedPdfs(jobs)
   const header = h(
     doc,
     'div',
@@ -352,7 +395,7 @@ function renderIn(win: Window): void {
       ? emptyBody(doc)
       : jobs.length === 1
         ? card(doc, jobs[0]!)
-        : [h(doc, 'div', { class: 'list' }, jobs.map((j) => row(doc, j)))]
+        : [h(doc, 'div', { class: 'list' }, jobs.map((j) => row(doc, j, repeated.has(j.pdfID))))]
   const root = h(
     doc,
     'div',

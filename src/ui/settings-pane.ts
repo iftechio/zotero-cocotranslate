@@ -1,17 +1,22 @@
 // The 椰子翻译 pane in Zotero's settings: account and this period's usage, the community, target
-// language and model, and what happens to translations. Wording and rules follow the web site.
+// language and model, the glossaries for that language, and what happens to translations. Wording
+// and rules follow the web site.
 //
 // addon/content/settings.xhtml is an empty shell whose load event calls mount(); everything inside
-// is drawn here and redrawn when the session, the account or the plans list changes.
+// is drawn here and redrawn when the session, the account or the plans list changes. The glossary
+// card alone is redrawn when its list arrives or the target language changes.
 import type { UsageBucket } from '../api/account.ts'
+import type { Glossary } from '../api/glossary.ts'
 import { currentAccount, onAccountChange, planKey, refreshAccount } from '../account.ts'
 import { isLoginPending, onLoginStateChange } from '../auth/login.ts'
 import { isSignedIn, onSessionChange, signOut } from '../auth/session.ts'
-import { pref, setPref, siteURL, webLocale, webURL } from '../env.ts'
+import { log, onPrefChange, pref, setPref, siteURL, webLocale, webURL } from '../env.ts'
+import { glossaryState, loadGlossaries, onGlossariesChange, setGlossaryEnabled } from '../glossaries.ts'
 import { t } from '../i18n/index.ts'
 import { LANG_NAMES, loadPlans, model, modelChoices, modelName, onPlansChange, plansLoaded, targetLang } from '../settings.ts'
 import { formatTokens, tierName } from '../translate/errors.ts'
-import { openWebPage } from '../web.ts'
+import { glossariesFor } from '../translate/glossary-selection.ts'
+import { GLOSSARY_PAGE, openWebPage } from '../web.ts'
 import { h } from './dom.ts'
 import { openLogin } from './login-dialog.ts'
 
@@ -46,10 +51,34 @@ export function mount(shell: Element): void {
       Zotero.logError(e)
     }
   }
-  const offs = [onSessionChange(draw), onAccountChange(draw), onPlansChange(draw), onLoginStateChange(draw)]
+  const drawGlossaries = () => {
+    if (!root.isConnected) return
+    try {
+      const old = root.querySelector(`#${GLOSSARY_CARD}`)
+      const card = glossaryCard(root.ownerDocument)
+      if (!old || !card) return
+      // a switch the server did not take keeps the keyboard focus
+      const focused = old.contains(root.ownerDocument.activeElement) ? root.ownerDocument.activeElement?.getAttribute(GLOSSARY_ATTR) : null
+      old.replaceWith(card)
+      if (focused) [...card.querySelectorAll<HTMLElement>(`[${GLOSSARY_ATTR}]`)].find((el) => el.getAttribute(GLOSSARY_ATTR) === focused)?.focus()
+    } catch (e) {
+      Zotero.logError(e)
+    }
+  }
+  const offs = [
+    onSessionChange(draw),
+    onAccountChange(draw),
+    onPlansChange(draw),
+    onLoginStateChange(draw),
+    onGlossariesChange(drawGlossaries),
+    onPrefChange(['targetLang'], drawGlossaries),
+  ]
   mounted.set(shell, () => offs.forEach((off) => off()))
   draw()
-  if (isSignedIn()) void refreshAccount()
+  if (isSignedIn()) {
+    void refreshAccount()
+    void loadGlossaries().catch(() => {})
+  }
   if (!plansLoaded()) void loadPlans()
 }
 
@@ -90,9 +119,10 @@ function external(doc: Document, label: string, path: string): HTMLElement {
 
 function render(root: Element): void {
   const doc = root.ownerDocument
-  root.replaceChildren(
+  const cards = [
     h(doc, 'div', { class: 'cc-card' }, isSignedIn() ? signedIn(doc) : signedOut(doc), community(doc)),
     h(doc, 'div', { class: 'cc-card' }, languageRow(doc), modelRow(doc)),
+    glossaryCard(doc),
     outputCard(doc),
     h(
       doc,
@@ -101,7 +131,8 @@ function render(root: Element): void {
       h(doc, 'span', {}, t.version(__VERSION__)),
       h(doc, 'button', { class: 'cc-quiet', onclick: () => Zotero.launchURL(webURL('/privacy')) }, t.privacy),
     ),
-  )
+  ]
+  root.replaceChildren(...cards.filter((c): c is HTMLElement => c !== null))
 }
 
 /* ---------- account ---------- */
@@ -362,6 +393,64 @@ function modelRow(doc: Document): HTMLElement {
     select(doc, t.modelLabel, current, options, (v) => setPref('model', v), !signedIn || !choices.length),
   )
 }
+
+/* ---------- glossaries ---------- */
+
+const GLOSSARY_CARD = 'cc-glossaries'
+const GLOSSARY_ATTR = 'data-glossary'
+
+/**
+ * The glossaries for the target language (and those not bound to one yet), each with its own
+ * on/off switch, the one the web shows too. Entries and imports are on the web. Signed out: none.
+ */
+function glossaryCard(doc: Document): HTMLElement | null {
+  if (!isSignedIn()) return null
+  const { list, failed, unsaved } = glossaryState()
+  const shown = list ? glossariesFor(list, targetLang()) : null
+  const link = (label: string) => external(doc, label, GLOSSARY_PAGE)
+  const body =
+    shown === null
+      ? h(doc, 'div', { class: 'cc-row' }, h(doc, 'span', { class: 'cc-faint' }, failed ? t.glossariesUnavailable : '…'), failed ? link(t.manageOnWeb) : null)
+      : shown.length === 0
+        ? h(doc, 'div', { class: 'cc-row' }, h(doc, 'span', { class: 'cc-empty' }, t.noGlossaries), link(t.createOnWeb))
+        : [...shown.map((g) => glossaryRow(doc, g, unsaved.has(g.id))), h(doc, 'div', { class: 'cc-row' }, link(t.manageOnWeb))]
+  return h(doc, 'div', { class: 'cc-card cc-gls', id: GLOSSARY_CARD }, h(doc, 'div', { class: 'cc-sec' }, t.glossariesTitle), body)
+}
+
+/** Saved as soon as it is flipped. When the server does not take it, the card is drawn again with it flipped back. */
+function glossaryRow(doc: Document, g: Glossary, unsaved: boolean): HTMLElement {
+  const sw = h(
+    doc,
+    'button',
+    { class: 'cc-tog', role: 'switch', 'aria-checked': String(g.enabled), 'aria-label': g.name, [GLOSSARY_ATTR]: g.id },
+    h(doc, 'i'),
+  )
+  sw.addEventListener('click', () => {
+    if (sw.getAttribute('aria-busy') === 'true') return
+    const next = sw.getAttribute('aria-checked') !== 'true'
+    sw.setAttribute('aria-checked', String(next))
+    sw.setAttribute('aria-busy', 'true')
+    setGlossaryEnabled(g.id, next)
+      .catch((e: unknown) => log(`glossary ${g.id} enabled=${next} not saved: ${String(e)}`))
+      .finally(() => sw.removeAttribute('aria-busy'))
+  })
+  return h(
+    doc,
+    'div',
+    { class: 'cc-row' },
+    h(
+      doc,
+      'div',
+      { class: 'cc-gl' },
+      h(doc, 'b', { title: g.name }, g.name),
+      typeof g.termCount === 'number' ? h(doc, 'span', { class: 'cc-sub' }, t.termCount(g.termCount)) : null,
+      unsaved ? h(doc, 'span', { class: 'cc-sub warn', role: 'alert' }, t.glossarySaveFailed) : null,
+    ),
+    sw,
+  )
+}
+
+/* ---------- translations ---------- */
 
 function toggle(doc: Document, label: string, name: string, fallback: boolean): HTMLElement {
   const on = pref(name, fallback)

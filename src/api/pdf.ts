@@ -22,6 +22,21 @@ export interface TaskConfig {
   model: string
   noDual?: boolean
   noMono?: boolean
+  /** translate again without the translation cache */
+  retranslate?: boolean
+}
+
+/**
+ * The glossaries a task translated with, merged into one snapshot. Without glossaryIds in the
+ * config the backend takes the user's enabled glossaries for the target language.
+ */
+export interface TaskGlossary {
+  /** sha256 of the snapshot */
+  hash: string
+  termCount: number
+  truncated: boolean
+  /** by id */
+  glossaries: { id: string; version: number }[]
 }
 
 export interface PdfTask {
@@ -34,6 +49,8 @@ export interface PdfTask {
   retryCount: number
   maxRetries: number
   queuePosition?: { position: number; totalWaiting: number; estimatedWaitTime?: number }
+  /** null: no glossary; absent: a backend from before glossaries were recorded */
+  glossary?: TaskGlossary | null
 }
 
 const BASE = '/api/v1/pdf'

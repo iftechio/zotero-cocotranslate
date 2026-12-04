@@ -153,6 +153,15 @@
 #cocotranslate-settings .cc-tog[aria-checked="true"] { background: var(--fill); }
 #cocotranslate-settings .cc-tog[aria-checked="true"] i { transform: translateX(16px); }
 
+#cocotranslate-settings .cc-tog[aria-busy="true"] { opacity: 0.6; cursor: progress; }
+
+/* glossaries */
+#cocotranslate-settings .cc-gl { flex: 1; min-width: 0; display: flex; align-items: baseline; }
+#cocotranslate-settings .cc-gl b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cocotranslate-settings .cc-gl .cc-sub { flex: none; }
+#cocotranslate-settings .cc-gls .cc-empty { color: var(--muted); }
+#cocotranslate-settings .cc-gls .cc-link { color: var(--link); }
+
 #cocotranslate-settings .cc-foot { display: flex; gap: 14px; padding: 0 4px; color: var(--faint); font-size: 12px; }
 #cocotranslate-settings .cc-quiet {
   border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; cursor: pointer;

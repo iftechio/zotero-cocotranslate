@@ -6,8 +6,16 @@ import { test } from 'node:test'
 import { ApiError } from '../src/api/http.ts'
 import { base64url, challengeFor, randomToken } from '../src/auth/pkce.ts'
 import { admitFailure, failureTitle, FAILURES, formatTokens, runFailure } from '../src/translate/errors.ts'
-import { filenameFromDisposition, filenameFromSignedURL, resultFilename, safeFilename } from '../src/translate/filename.ts'
-import { formatWait, queueText } from '../src/translate/format.ts'
+import { en } from '../src/i18n/en.ts'
+import { zhCN } from '../src/i18n/zh-CN.ts'
+import {
+  filenameFromDisposition,
+  filenameFromSignedURL,
+  resultFilename,
+  safeFilename,
+} from '../src/translate/filename.ts'
+import { formatWait, queueText, repeatedPdfs } from '../src/translate/format.ts'
+import { glossariesFor, sameSelection, selectionFor } from '../src/translate/glossary-selection.ts'
 
 test('PKCE verifier and S256 challenge match RFC 7636', async () => {
   const verifier = randomToken(32)
@@ -71,4 +79,68 @@ test('queue and progress wording matches the web', () => {
   assert.equal(queueText(3, 0, true), '会员优先排队中，前方还有 3 个任务')
   assert.equal(queueText(0, 100, false), '等待处理…')
   assert.equal(formatTokens(20000000), '2000万')
+})
+
+const glossary = (id, targetLang, enabled, version = 1, termCount = 10) => ({ id, name: id, targetLang, enabled, version, termCount })
+
+test('the glossaries a translation into a language uses', () => {
+  const all = [
+    glossary('b-med', 'zh-CN', true, 3),
+    glossary('a-lab', 'zh-CN', true, 1),
+    glossary('c-old', null, true, 7),
+    glossary('d-off', 'zh-CN', false, 2),
+    glossary('e-tw', 'zh-TW', true, 5),
+    glossary('f-oldoff', null, false, 1),
+    glossary('g-empty', 'zh-CN', true, 1, 0),
+  ]
+  // the card lists every one for the language, on or off, empty or not, in the server's order
+  assert.deepEqual(
+    glossariesFor(all, 'zh-CN').map((g) => g.id),
+    ['b-med', 'a-lab', 'c-old', 'd-off', 'f-oldoff', 'g-empty'],
+  )
+  // a new task uses the enabled ones with entries, unbound ones included; the task lists them by id
+  assert.deepEqual(selectionFor(all, 'zh-CN'), [
+    { id: 'a-lab', version: 1 },
+    { id: 'b-med', version: 3 },
+    { id: 'c-old', version: 7 },
+  ])
+  assert.deepEqual(selectionFor(all, 'zh-TW'), [
+    { id: 'c-old', version: 7 },
+    { id: 'e-tw', version: 5 },
+  ])
+  assert.deepEqual(selectionFor(all, 'ja'), [{ id: 'c-old', version: 7 }])
+  // the backend compares languages in any letter case
+  assert.deepEqual(selectionFor([glossary('h-lower', 'zh-tw', true, 2)], 'zh-TW'), [{ id: 'h-lower', version: 2 }])
+  assert.deepEqual(selectionFor([], 'zh-CN'), [])
+})
+
+test('an earlier task is reused only with the same glossaries at the same versions', () => {
+  const now = [
+    { id: 'a', version: 1 },
+    { id: 'b', version: 3 },
+  ]
+  assert.equal(sameSelection([{ id: 'b', version: 3 }, { id: 'a', version: 1 }], now), true)
+  assert.equal(sameSelection([{ id: 'a', version: 1 }, { id: 'b', version: 4 }], now), false)
+  assert.equal(sameSelection([{ id: 'a', version: 1 }], now), false)
+  assert.equal(sameSelection([...now, { id: 'c', version: 1 }], now), false)
+  assert.equal(sameSelection([{ id: 'a', version: 1 }, { id: 'c', version: 3 }], now), false)
+  // a task without glossary info (null, or recorded before there was any) used none
+  assert.equal(sameSelection(null, []), true)
+  assert.equal(sameSelection(undefined, []), true)
+  assert.equal(sameSelection([], []), true)
+  assert.equal(sameSelection(null, now), false)
+  assert.equal(sameSelection(now, []), false)
+})
+
+test('term counts as in the prototype', () => {
+  assert.equal(zhCN.termCount(412), '412 条')
+  assert.equal(zhCN.termCount(1208), '1,208 条')
+  assert.equal(en.termCount(1), '1 term')
+  assert.equal(en.termCount(1208), '1,208 terms')
+})
+
+test('rows name the mode only for a PDF listed twice', () => {
+  const jobs = [{ pdfID: 7 }, { pdfID: 9 }, { pdfID: 7 }, { pdfID: 11 }]
+  assert.deepEqual([...repeatedPdfs(jobs)], [7])
+  assert.equal(repeatedPdfs([{ pdfID: 7 }]).size, 0)
 })

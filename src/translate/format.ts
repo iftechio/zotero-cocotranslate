@@ -15,3 +15,14 @@ export function queueText(ahead: number | undefined, waitSec: number | undefined
   const head = t.queued(ahead, priority)
   return waitSec && waitSec > 0 ? `${head}${t.dot}${t.expectedWait(formatWait(waitSec))}` : head
 }
+
+/**
+ * PDFs with more than one row in the list, such as both modes of a re-translation. Their rows name
+ * the mode, since the title alone would read the same twice.
+ */
+export function repeatedPdfs(jobs: readonly { pdfID: number }[]): Set<number> {
+  const seen = new Set<number>()
+  const repeated = new Set<number>()
+  for (const { pdfID } of jobs) (seen.has(pdfID) ? repeated : seen).add(pdfID)
+  return repeated
+}

@@ -33,6 +33,8 @@ interface ZoteroItem {
   setField(field: string, value: string): void
   saveTx(): Promise<unknown>
   getBestAttachments(): Promise<ZoteroItem[]>
+  /** file attachments only */
+  getAnnotations(includeTrashed?: boolean): ZoteroItem[]
 }
 
 interface ZoteroServerRequest {
@@ -84,6 +86,8 @@ interface ZoteroGlobal {
     get(id: number): ZoteroItem | false
     getAsync(id: number): Promise<ZoteroItem | false>
     getByLibraryAndKey(libraryID: number, key: string): ZoteroItem | false
+    /** moves to the trash */
+    trashTx(ids: number[]): Promise<void>
   }
   Attachments: {
     importFromFile(options: {

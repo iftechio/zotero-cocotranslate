@@ -124,7 +124,9 @@ function openResult(job: Job): void {
 
 function reveal(job: Job): void {
   const win = Zotero.getMainWindow()
-  if (win && job.resultID) void win.ZoteroPane.selectItem(job.resultID)
+  if (!win || !job.resultID) return
+  Zotero.Utilities.Internal.activate(win)
+  void win.ZoteroPane.selectItem(job.resultID)
 }
 
 export function failActions(doc: Document, job: Job): HTMLElement[] {

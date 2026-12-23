@@ -17,7 +17,10 @@ async function startup({ rootURI }) {
 
   const ctx = { rootURI };
   ctx._globalThis = ctx;
-  Services.scriptloader.loadSubScript(`${rootURI}content/scripts/index.js`, ctx);
+  Services.scriptloader.loadSubScriptWithOptions(`${rootURI}content/scripts/index.js`, {
+    target: ctx,
+    allowUnsafeURL: true,
+  });
   await Zotero.CocoTranslate.hooks.onStartup();
 }
 
@@ -29,11 +32,19 @@ async function onMainWindowUnload({ window }) {
   Zotero.CocoTranslate?.hooks.onMainWindowUnload(window);
 }
 
+async function onLibraryViewLoad({ window, libraryView }) {
+  Zotero.CocoTranslate?.hooks.onLibraryViewLoad(window, libraryView);
+}
+
+async function onLibraryViewUnload({ window, libraryView }) {
+  Zotero.CocoTranslate?.hooks.onLibraryViewUnload(window, libraryView);
+}
+
 function shutdown(_data, reason) {
   if (reason === APP_SHUTDOWN) return;
   Zotero.CocoTranslate?.hooks.onShutdown();
-  // index.js was loaded with loadSubScript, so there is no module to unload. (Cu.unload no longer
-  // exists in Zotero 10; calling it threw here and left the old chrome:// registration behind.)
+  // index.js was loaded with loadSubScriptWithOptions, so there is no module to unload. (Cu.unload
+  // no longer exists in Zotero 10; calling it threw here and left the old chrome:// registration behind.)
   if (chromeHandle) {
     chromeHandle.destruct();
     chromeHandle = null;

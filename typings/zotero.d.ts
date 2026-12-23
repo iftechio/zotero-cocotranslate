@@ -56,13 +56,21 @@ interface ZoteroServerEndpointClass {
   }
 }
 
+interface ZoteroLibraryView extends Element {
+  loaded?: boolean
+  getElement(id: string): Element | null
+}
+
 interface ZoteroPane {
+  libraryView?: ZoteroLibraryView | null
+  libraryViews?: ZoteroLibraryView[]
   getSelectedItems(): ZoteroItem[]
   selectItem(itemID: number): Promise<boolean>
 }
 
 interface ZoteroMainWindow extends Window {
   ZoteroPane: ZoteroPane
+  MozXULElement: { insertFTLIfNeeded(name: string): void }
 }
 
 interface ZoteroGlobal {
@@ -164,10 +172,12 @@ interface NsILoginInfo {
 
 declare const Services: {
   logins: {
-    findLogins(origin: string, formActionOrigin: string | null, httpRealm: string): NsILoginInfo[]
+    searchLoginsAsync(matchData: { origin: string; httpRealm?: string }): Promise<NsILoginInfo[]>
     addLoginAsync(login: NsILoginInfo): Promise<NsILoginInfo>
     modifyLogin(oldLogin: NsILoginInfo, newLogin: NsILoginInfo): void
+    modifyLoginAsync?(oldLogin: NsILoginInfo, newLogin: NsILoginInfo): Promise<void>
     removeLogin(login: NsILoginInfo): void
+    removeLoginAsync?(login: NsILoginInfo): Promise<void>
   }
   prompt: {
     alert(parent: Window | null, title: string, text: string): void
@@ -227,7 +237,7 @@ declare const PathUtils: {
 interface ZoteroReader {
   itemID: number
   /** the window the reader is in: the main window for tabs, its own for reader windows */
-  _window: Window
+  _window: Window | null
   _iframeWindow?: Window
 }
 

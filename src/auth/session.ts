@@ -42,17 +42,31 @@ export function isSignedIn(): boolean {
   return tokens !== null
 }
 
-function storedLogin(): NsILoginInfo | null {
+async function storedLogins(): Promise<NsILoginInfo[]> {
   try {
-    return Services.logins.findLogins(LOGIN_ORIGIN, null, LOGIN_REALM)[0] ?? null
+    return await Services.logins.searchLoginsAsync({
+      origin: LOGIN_ORIGIN,
+      httpRealm: LOGIN_REALM,
+    })
   } catch (e) {
     Zotero.logError(e)
-    return null
+    return []
   }
 }
 
+async function removeLogin(login: NsILoginInfo): Promise<void> {
+  // Zotero 11 (Firefox 153) removed sync removeLogin/modifyLogin; Zotero 7–10 lack the Async forms.
+  if (Services.logins.removeLoginAsync) await Services.logins.removeLoginAsync(login)
+  else Services.logins.removeLogin(login)
+}
+
+async function modifyLogin(oldLogin: NsILoginInfo, newLogin: NsILoginInfo): Promise<void> {
+  if (Services.logins.modifyLoginAsync) await Services.logins.modifyLoginAsync(oldLogin, newLogin)
+  else Services.logins.modifyLogin(oldLogin, newLogin)
+}
+
 export async function loadSession(): Promise<void> {
-  const login = storedLogin()
+  const login = (await storedLogins())[0] ?? null
   if (!login) return
   try {
     const keyStore = Zotero.OSKeyStore
@@ -65,9 +79,9 @@ export async function loadSession(): Promise<void> {
 }
 
 async function persist(next: Tokens | null): Promise<void> {
-  const old = storedLogin()
+  const existing = await storedLogins()
   if (!next) {
-    if (old) Services.logins.removeLogin(old)
+    for (const old of existing) await removeLogin(old)
     return
   }
   const json = JSON.stringify(next)
@@ -81,8 +95,12 @@ async function persist(next: Tokens | null): Promise<void> {
   }
   const LoginInfo = Components.Constructor('@mozilla.org/login-manager/loginInfo;1', Components.interfaces.nsILoginInfo, 'init')
   const info = new LoginInfo(LOGIN_ORIGIN, null, LOGIN_REALM, LOGIN_USER, stored, '', '')
-  if (old) Services.logins.modifyLogin(old, info)
-  else await Services.logins.addLoginAsync(info)
+  if (existing.length) {
+    await modifyLogin(existing[0]!, info)
+    for (const extra of existing.slice(1)) await removeLogin(extra)
+  } else {
+    await Services.logins.addLoginAsync(info)
+  }
 }
 
 async function setTokens(next: Tokens | null): Promise<void> {

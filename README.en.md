@@ -4,7 +4,7 @@
 
 # CocoTranslate for Zotero
 
-[![Zotero 7–10](https://img.shields.io/badge/Zotero-7--10-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org) [![Release](https://img.shields.io/github/v/release/iftechio/zotero-cocotranslate?style=flat-square)](https://github.com/iftechio/zotero-cocotranslate/releases/latest)
+[![Zotero 7–11](https://img.shields.io/badge/Zotero-7--11-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org) [![Release](https://img.shields.io/github/v/release/iftechio/zotero-cocotranslate?style=flat-square)](https://github.com/iftechio/zotero-cocotranslate/releases/latest)
 
 [简体中文](README.md)
 
@@ -25,7 +25,7 @@ Get high-quality AI translations of your PDF papers in Zotero with one click
 
 ![Installing: Tools › Plugins, gear › Install Plugin From File…, pick cocotranslate.xpi; then right-click a paper › CocoTranslate › Bilingual PDF](docs/install.webp)
 
-Works with Zotero 7, 8, 9 and 10. A step-by-step guide is at [cocotranslate.com/en/zotero](https://cocotranslate.com/en/zotero).
+Works with Zotero 7, 8, 9, 10 and 11. A step-by-step guide is at [cocotranslate.com/en/zotero](https://cocotranslate.com/en/zotero).
 
 ## Use
 

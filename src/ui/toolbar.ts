@@ -6,7 +6,7 @@ import { t } from '../i18n/index.ts'
 import { h, xul } from './dom.ts'
 import { onPopupClose, onPopupRender, popupSummary, togglePopup } from './popup.ts'
 
-const ID = 'cocotranslate-tb'
+const BTN_CLASS = 'cocotranslate-tb'
 const TIP_ID = 'cocotranslate-tip'
 const TIP_MS = 9000
 
@@ -21,8 +21,7 @@ function update(btn: Element): void {
 
 function updateAll(): void {
   for (const win of Zotero.getMainWindows()) {
-    const btn = win.document.getElementById(ID)
-    if (btn) update(btn)
+    for (const btn of win.document.querySelectorAll(`.${BTN_CLASS}`)) update(btn)
   }
 }
 
@@ -30,11 +29,11 @@ function removeTip(doc: Document): void {
   doc.getElementById(TIP_ID)?.remove()
 }
 
-function showTip(win: Window): void {
+function showTip(win: ZoteroMainWindow): boolean {
   const doc = win.document
-  const btn = doc.getElementById(ID)
+  const btn = win.ZoteroPane?.libraryView?.querySelector(`.${BTN_CLASS}`) ?? doc.querySelector(`.${BTN_CLASS}`)
   const rect = btn?.getBoundingClientRect()
-  if (!rect || rect.width === 0) return
+  if (!rect || rect.width === 0) return false
   removeTip(doc)
   const tip = h(
     doc,
@@ -45,16 +44,17 @@ function showTip(win: Window): void {
   )
   doc.documentElement.append(tip)
   setTimeout(() => tip.remove(), TIP_MS)
+  return true
 }
 
-export function addToolbarButton(win: Window): void {
+export function addToolbarButton(win: Window, libraryView?: ZoteroLibraryView): void {
   const doc = win.document
-  const bar = doc.getElementById('zotero-items-toolbar')
-  if (!bar || doc.getElementById(ID)) return
+  const get = (id: string) => (libraryView ? libraryView.getElement(id) : doc.getElementById(id))
+  const bar = get('zotero-items-toolbar')
+  if (!bar || bar.querySelector(`.${BTN_CLASS}`)) return
   // badged must be there before the button is inserted: the element picks its markup then
   const btn = xul(doc, 'toolbarbutton', {
-    id: ID,
-    class: 'zotero-tb-button',
+    class: `zotero-tb-button ${BTN_CLASS}`,
     badged: 'true',
     tabindex: '-1',
     image: 'chrome://cocotranslate/content/icons/coco-32.png',
@@ -63,15 +63,16 @@ export function addToolbarButton(win: Window): void {
     removeTip(doc)
     togglePopup()
   })
-  const after = doc.getElementById('zotero-tb-note-add')
+  const after = get('zotero-tb-note-add')
   if (after) after.after(btn)
   else bar.append(btn)
   update(btn)
 }
 
-export function removeToolbarButton(win: Window): void {
-  win.document.getElementById(ID)?.remove()
-  removeTip(win.document)
+export function removeToolbarButton(win: Window, libraryView?: ZoteroLibraryView): void {
+  const root: ParentNode = libraryView ?? win.document
+  for (const btn of root.querySelectorAll(`.${BTN_CLASS}`)) btn.remove()
+  if (!libraryView) removeTip(win.document)
 }
 
 export function watchToolbar(): () => void {
@@ -80,8 +81,7 @@ export function watchToolbar(): () => void {
     if (!byUser || !running || pref('closeTipShown', false)) return
     const win = Zotero.getMainWindow()
     if (!win) return
-    setPref('closeTipShown', true)
-    showTip(win)
+    if (showTip(win)) setPref('closeTipShown', true)
   })
   return () => {
     offRender()

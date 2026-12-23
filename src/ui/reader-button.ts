@@ -53,7 +53,8 @@ function onToolbar({ reader, doc, append }: ReaderToolbarEvent): void {
 }
 
 function openMenu(reader: ZoteroReader, button: HTMLElement, item: ZoteroItem): void {
-  const chromeDoc = reader._window.document
+  const chromeDoc = reader._window?.document
+  if (!chromeDoc) return
   chromeDoc.getElementById('cocotranslate-reader-menu')?.remove()
   const popup = xul(chromeDoc, 'menupopup', { id: 'cocotranslate-reader-menu' }) as Element & {
     openPopupAtScreen(x: number, y: number, isContextMenu: boolean): void

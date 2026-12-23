@@ -30,6 +30,7 @@ export async function registerSettingsPane(): Promise<void> {
     src: 'content/settings.xhtml',
     label: t.brand,
     image: 'content/icons/coco-32.png',
+    scripts: ['content/settings.js'],
     stylesheets: ['content/settings.css'],
   })
 }
@@ -43,6 +44,7 @@ const mounted = new WeakMap<Element, () => void>()
 export function mount(shell: Element): void {
   const root = shell.querySelector('#cocotranslate-settings')
   if (!root) return
+  mounted.get(shell)?.()
   const draw = () => {
     if (!root.isConnected) return
     try {

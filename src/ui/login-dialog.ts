@@ -76,7 +76,6 @@ function mount(win: Window, resolve: () => void, reject: (e: Error) => void): vo
   const browser = (doc as unknown as { createXULElement(tag: string): XulBrowser }).createXULElement('browser')
   for (const [k, v] of Object.entries({
     type: 'content',
-    remote: 'false',
     maychangeremoteness: 'true',
     disableglobalhistory: 'true',
     messagemanagergroup: 'cocotranslate-login',

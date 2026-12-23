@@ -43,19 +43,31 @@ const hooks = {
     if (jobs.allJobs().length) showPopup()
   },
 
-  onMainWindowLoad(win: Window): void {
+  onMainWindowLoad(win: ZoteroMainWindow): void {
     // the item pane section's title
-    ;(win as Window & { MozXULElement: { insertFTLIfNeeded(name: string): void } }).MozXULElement.insertFTLIfNeeded('cocotranslate.ftl')
+    win.MozXULElement.insertFTLIfNeeded('cocotranslate.ftl')
     addStyles(win)
-    addMenu(win as ZoteroMainWindow)
-    addToolbarButton(win)
+    addMenu(win)
+    if (Array.isArray(win.ZoteroPane?.libraryViews)) {
+      for (const view of win.ZoteroPane.libraryViews) addToolbarButton(win, view)
+    } else {
+      addToolbarButton(win)
+    }
     render()
   },
 
-  onMainWindowUnload(win: Window): void {
-    removeMenu(win as ZoteroMainWindow)
+  onMainWindowUnload(win: ZoteroMainWindow): void {
+    removeMenu(win)
     removeToolbarButton(win)
     removeFrom(win)
+  },
+
+  onLibraryViewLoad(win: ZoteroMainWindow, libraryView: ZoteroLibraryView): void {
+    addToolbarButton(win, libraryView)
+  },
+
+  onLibraryViewUnload(win: ZoteroMainWindow, libraryView: ZoteroLibraryView): void {
+    removeToolbarButton(win, libraryView)
   },
 
   onShutdown(): void {
@@ -69,7 +81,7 @@ const hooks = {
 
 Zotero.CocoTranslate = {
   hooks,
-  // called from addon/content/settings.xhtml
+  // called from addon/content/settings.js
   settings: { mount, unmount },
   // for Zotero's Run JavaScript window while developing
   api: { jobs, startLogin, openLogin, signOut, isSignedIn, showPopup, openSettings },

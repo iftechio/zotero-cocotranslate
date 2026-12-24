@@ -68,6 +68,14 @@ test('result file names follow the backend', () => {
   assert.equal(filenameFromSignedURL(signed), '论文-dual.pdf')
   assert.equal(filenameFromSignedURL('https://example.com/x.pdf'), null)
   assert.equal(safeFilename('../../etc/passwd'), '.._.._etc_passwd')
+  assert.equal(safeFilename('Paper: A/B*C? "quoted" <1>|2.pdf'), 'Paper_ A_B_C_ _quoted_ _1__2.pdf')
+  assert.equal(safeFilename('trailing dots...   '), 'trailing dots')
+  assert.equal(safeFilename('CON.pdf'), '_CON.pdf')
+  assert.equal(safeFilename('nul'), '_nul')
+  assert.equal(safeFilename('   '), 'translation.pdf')
+  const clipped = safeFilename(`${'a'.repeat(200)}-dual.pdf`)
+  assert.ok(clipped.length <= 150)
+  assert.ok(clipped.endsWith('-dual.pdf'))
 })
 
 test('queue and progress wording matches the web', () => {

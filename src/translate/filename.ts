@@ -35,9 +35,20 @@ export function filenameFromSignedURL(url: string): string | null {
   }
 }
 
-/** Drops path separators and control characters; Zotero cleans the rest. */
+const MAX_FILENAME_CHARS = 150
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i
+
+/** Drops characters illegal on Windows/macOS/Linux, strips trailing dots/spaces, and caps length. */
 export function safeFilename(name: string): string {
   // eslint-disable-next-line no-control-regex
-  const cleaned = name.replace(/[/\\\u0000-\u001f]/g, '_').trim()
-  return cleaned === '' ? 'translation.pdf' : cleaned
+  let cleaned = name.replace(/[/\\<>:"|?*\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '')
+  if (!cleaned) return 'translation.pdf'
+  if (WINDOWS_RESERVED.test(cleaned)) cleaned = `_${cleaned}`
+  if (cleaned.length > MAX_FILENAME_CHARS) {
+    const suffixMatch = /(-(?:dual|mono))?\.pdf$/i.exec(cleaned)
+    const suffix = suffixMatch ? suffixMatch[0] : ''
+    const stem = cleaned.slice(0, Math.max(1, MAX_FILENAME_CHARS - suffix.length)).replace(/[. ]+$/, '')
+    cleaned = stem ? `${stem}${suffix}` : 'translation.pdf'
+  }
+  return cleaned || 'translation.pdf'
 }

@@ -4,7 +4,7 @@
 // sync between computers yet; the 椰子译文 tag and the -dual / -mono file name still mark them.
 import { OUTPUT_TAGS, t } from '../i18n/index.ts'
 import type { Mode, TaskGlossary } from '../api/pdf.ts'
-import { pref, setPref } from '../env.ts'
+import { log, pref, setPref } from '../env.ts'
 import { randomToken } from '../auth/pkce.ts'
 import { safeFilename } from './filename.ts'
 
@@ -137,6 +137,11 @@ export async function saveOutput(
     writeAll({ ...readAll(), [ref(att)]: { ...meta, src: ref(pdf), at: new Date().toISOString() } })
     return att
   } finally {
-    await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true })
+    try {
+      await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true })
+    } catch (e) {
+      // On Windows, AV scanners or indexers can briefly lock the temp copy right after import.
+      log(`temp cleanup failed: ${String(e)}`)
+    }
   }
 }

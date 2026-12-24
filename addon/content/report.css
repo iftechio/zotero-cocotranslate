@@ -1,0 +1,434 @@
+/* Diagnostic report dialog (addon/content/report.xhtml).
+   Tokens match settings.css, login.css, and window.css across light and dark themes. */
+:root {
+  --bg: #fff;
+  --sub-bg: #f6f7f9;
+  --code-bg: #f8f9fb;
+  --text: #1d1d1f;
+  --muted: #5f636a;
+  --faint: #6e737c;
+  --line: #e4e4e7;
+  --btn-bg: #f4f4f5;
+  --btn-hover: #e9e9ec;
+  --btn-line: #d4d4da;
+  --pri-bg: #1d1d1f;
+  --pri-text: #fff;
+  --pri-hover: #3a3a3c;
+  --fill: #1fa463;
+  --link: #2563d9;
+  --ok-bg: #edf8f2;
+  --ok-line: #b7e3cb;
+  --ok-text: #15663a;
+  --err-bg: #fef2f2;
+  --err-line: #f6c2c2;
+  --err-text: #b42318;
+  --info-bg: #f0f6ff;
+  --info-line: #c7ddfe;
+  --info-text: #1d4ed8;
+  --focus: #2563d9;
+
+  background: var(--bg);
+  color: var(--text);
+  min-width: 440px;
+  min-height: 440px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #2b2b2e;
+    --sub-bg: #333337;
+    --code-bg: #222225;
+    --text: #ececec;
+    --muted: #b4b7bc;
+    --faint: #94979d;
+    --line: #3e3e42;
+    --btn-bg: #38383c;
+    --btn-hover: #444448;
+    --btn-line: #4e4e54;
+    --pri-bg: #ececec;
+    --pri-text: #1d1d1f;
+    --pri-hover: #d4d4d6;
+    --fill: #35c27c;
+    --link: #7eaaff;
+    --ok-bg: #173124;
+    --ok-line: #295941;
+    --ok-text: #6ee7a8;
+    --err-bg: #3a1f22;
+    --err-line: #6b3036;
+    --err-text: #ff9a94;
+    --info-bg: #1d2b44;
+    --info-line: #314b76;
+    --info-text: #93c5fd;
+    --focus: #7eaaff;
+  }
+}
+
+#cocotranslate-report {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  font: message-box;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#cocotranslate-report *,
+#cocotranslate-report *::before,
+#cocotranslate-report *::after {
+  box-sizing: border-box;
+}
+
+#cocotranslate-report button {
+  appearance: none;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  font: inherit;
+  color: inherit;
+}
+
+#cocotranslate-report :is(button, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#cocotranslate-report .rd-head {
+  padding: 13px 16px 11px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#cocotranslate-report .rd-head img {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  flex: none;
+}
+
+#cocotranslate-report .rd-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+#cocotranslate-report .rd-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+#cocotranslate-report .rd-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+#cocotranslate-report .rd-privacy svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--fill);
+}
+
+#cocotranslate-report .rd-banner {
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#cocotranslate-report .rd-banner.info {
+  background: var(--info-bg);
+  border: 1px solid var(--info-line);
+  color: var(--info-text);
+}
+
+#cocotranslate-report .rd-banner.err {
+  background: var(--err-bg);
+  border: 1px solid var(--err-line);
+  color: var(--err-text);
+}
+
+#cocotranslate-report .rd-banner.ok {
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-line);
+  color: var(--ok-text);
+}
+
+#cocotranslate-report .rd-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#cocotranslate-report .rd-banner-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-weight: 600;
+}
+
+#cocotranslate-report .rd-banner-lead svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+#cocotranslate-report .rd-stage {
+  font-weight: 550;
+}
+
+#cocotranslate-report .rd-task-chip {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
+#cocotranslate-report .rd-inline-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+}
+
+#cocotranslate-report .rd-preview-wrap {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#cocotranslate-report .rd-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#cocotranslate-report .rd-size {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+#cocotranslate-report .rd-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 170px;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--text);
+  padding: 9px 11px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#cocotranslate-report .rd-receipt {
+  border: 1px solid var(--line);
+  background: var(--sub-bg);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#cocotranslate-report .rd-receipt-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#cocotranslate-report .rd-receipt-label {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+#cocotranslate-report .rd-receipt-id {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#cocotranslate-report .rd-contact {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+#cocotranslate-report .rd-qr {
+  width: 76px;
+  height: 76px;
+  flex: none;
+  border-radius: 6px;
+  background: #fff;
+  padding: 3px;
+  border: 1px solid var(--line);
+  object-fit: contain;
+}
+
+#cocotranslate-report .rd-contact-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+#cocotranslate-report .rd-contact-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+#cocotranslate-report .rd-copy-inline {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+#cocotranslate-report .rd-copy-inline:hover {
+  opacity: 0.82;
+}
+
+#cocotranslate-report .rd-banner.err .rd-copy-inline {
+  color: inherit;
+  font-weight: 650;
+}
+
+#cocotranslate-report .rd-foot {
+  padding: 11px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--sub-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#cocotranslate-report .rd-foot-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+#cocotranslate-report .rd-btn {
+  border: 1px solid var(--btn-line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+#cocotranslate-report .rd-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+#cocotranslate-report .rd-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+#cocotranslate-report .rd-btn.pri {
+  background: var(--pri-bg);
+  border-color: var(--pri-bg);
+  color: var(--pri-text);
+  font-weight: 550;
+}
+
+#cocotranslate-report .rd-btn.pri:hover:not(:disabled) {
+  background: var(--pri-hover);
+}
+
+#cocotranslate-report .rd-btn.copied {
+  border-color: var(--ok-line);
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+#cocotranslate-report .rd-spin {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: rd-spin 0.8s linear infinite;
+}
+
+@keyframes rd-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #cocotranslate-report .rd-spin {
+    animation: none;
+  }
+}

@@ -80,8 +80,15 @@ function sourceView(doc: Document, pdf: ZoteroItem): (HTMLElement | null)[] {
   const jobs = allJobs().filter((j) => j.pdfID === pdf.id && j.stage !== 'skip')
   const live = jobs.filter((j) => RUNNING.has(j.stage) || j.stage === 'login')
   const lastFail = live.length ? undefined : jobs.findLast((j) => j.stage === 'fail' && j.failure)
+  const failCopy = lastFail?.failure ? FAILURES[lastFail.failure.key] : undefined
+  const hideFailedMode = Boolean(failCopy && (failCopy.retry || failCopy.act === 'web' || failCopy.act === 'relogin'))
   const outs = outputsOf(pdf).reverse()
-  const missing = MODES.filter((m) => !outs.some((o) => o.meta.mode === m && o.meta.lang === lang) && !activeJob(pdf.id, m, lang))
+  const missing = MODES.filter(
+    (m) =>
+      !outs.some((o) => o.meta.mode === m && o.meta.lang === lang) &&
+      !activeJob(pdf.id, m, lang) &&
+      !(hideFailedMode && lastFail && lastFail.mode === m && lastFail.lang === lang),
+  )
   return [
     ...live.map((j) => liveBlock(doc, j)),
     lastFail ? failBlock(doc, lastFail) : null,
@@ -159,7 +166,7 @@ function failBlock(doc: Document, job: Job): HTMLElement {
     { class: 'run' },
     h(doc, 'div', { class: 'err' }, `${t.modeName(job.mode)}${t.dot}${failureTitle(f)}`),
     h(doc, 'div', { class: 'hint' }, FAILURES[f.key].text(f.facts)),
-    h(doc, 'div', { class: 'acts' }, failActions(doc, job)),
+    h(doc, 'div', { class: 'acts' }, failActions(doc, job, 'pane')),
   )
 }
 

@@ -4,8 +4,9 @@
 // finishes. Results nobody looked at stay until someone does.
 import { isSubscriber } from '../account.ts'
 import { isLoginPending, onLoginStateChange } from '../auth/login.ts'
+import { DOC_PAGE } from '../diag/report.ts'
 import { t } from '../i18n/index.ts'
-import { FAILURES, failureTitle } from '../translate/errors.ts'
+import { FAILURES, failureTitle, isReportableFailure } from '../translate/errors.ts'
 import { queueText, repeatedPdfs } from '../translate/format.ts'
 import {
   allJobs,
@@ -25,6 +26,7 @@ import {
 import { openWebPage } from '../web.ts'
 import { h } from './dom.ts'
 import { openLogin } from './login-dialog.ts'
+import { openReportDialog } from './report-dialog.ts'
 import { openSettings } from './settings-pane.ts'
 
 const ROOT_ID = 'cocotranslate-popup'
@@ -129,19 +131,47 @@ function reveal(job: Job): void {
   void win.ZoteroPane.selectItem(job.resultID)
 }
 
-export function failActions(doc: Document, job: Job): HTMLElement[] {
+export function failActions(doc: Document, job: Job, layout: 'popup' | 'pane' = 'popup'): HTMLElement[] {
   const f = job.failure!
   const copy = FAILURES[f.key]
   const out: HTMLElement[] = []
   const serverRetry = copy.phase === 'run' && Boolean(job.taskId)
   const canRetry = copy.retry === true && (!serverRetry || job.retries < job.maxRetries)
+  const reportBtn = copy.reportable
+    ? h(
+        doc,
+        'button',
+        {
+          class: layout === 'pane' ? 'lnk report' : 'lnk',
+          onclick: () => openReportDialog({ trigger: 'job', jobs: [job] }),
+        },
+        t.reportIssue,
+      )
+    : null
+
+  if (layout === 'popup' && reportBtn) out.push(reportBtn)
+
   if (copy.act === 'upgrade' || copy.act === 'subscribe' || copy.act === 'model') {
     out.push(
       h(doc, 'button', { class: 'btn pri', onclick: () => void openWebPage('/subscription/plans') }, copy.act === 'subscribe' ? t.goSubscribe : t.upgradePlan),
     )
+  } else if (copy.act === 'relogin') {
+    out.push(h(doc, 'button', { class: 'btn pri', onclick: () => void openLogin().then(() => retry(job), () => {}) }, t.logInAgain))
+  } else if (copy.act === 'web') {
+    const webBtn = h(doc, 'button', { class: 'btn pri', onclick: () => void openWebPage(DOC_PAGE) }, t.webDownload)
+    const retryBtn = canRetry ? h(doc, 'button', { class: 'btn', onclick: () => void retry(job) }, t.retry) : null
+    if (layout === 'pane') {
+      out.push(webBtn)
+      if (retryBtn) out.push(retryBtn)
+    } else {
+      if (retryBtn) out.push(retryBtn)
+      out.push(webBtn)
+    }
+  } else if (canRetry) {
+    out.push(h(doc, 'button', { class: 'btn pri', onclick: () => void retry(job) }, t.retry))
   }
-  if (copy.act === 'relogin') out.push(h(doc, 'button', { class: 'btn pri', onclick: () => void openLogin().then(() => retry(job), () => {}) }, t.logInAgain))
-  if (canRetry) out.push(h(doc, 'button', { class: 'btn', onclick: () => void retry(job) }, t.retry))
+
+  if (layout === 'pane' && reportBtn) out.push(reportBtn)
   return out
 }
 
@@ -245,9 +275,13 @@ function row(doc: Document, job: Job, showMode: boolean): HTMLElement {
     cls = 'ok'
     action = h(doc, 'button', { class: 'btn sm', onclick: () => openResult(job) }, t.open)
   } else if (job.stage === 'fail' && job.failure) {
-    status = t.failedRow(failureTitle(job.failure), FAILURES[job.failure.key].text(job.failure.facts))
+    const copy = FAILURES[job.failure.key]
+    status = t.failedRow(failureTitle(job.failure), copy.text(job.failure.facts))
     cls = 'err'
-    if (FAILURES[job.failure.key].retry) action = h(doc, 'button', { class: 'btn sm', onclick: () => void retry(job) }, t.retry)
+    const serverRetry = copy.phase === 'run' && Boolean(job.taskId)
+    const canRetry = copy.retry === true && (!serverRetry || job.retries < job.maxRetries)
+    if (canRetry) action = h(doc, 'button', { class: 'btn sm', onclick: () => void retry(job) }, t.retry)
+    else if (copy.act === 'web') action = h(doc, 'button', { class: 'btn sm', onclick: () => void openWebPage(DOC_PAGE) }, t.webShort)
   } else if (job.stage === 'skip') {
     status = t.skippedRow(job.skipWhy ? skipText(job.skipWhy) : '')
     if (job.existingID) action = h(doc, 'button', { class: 'btn sm', onclick: () => void Zotero.Reader.open(job.existingID!) }, t.open)
@@ -392,12 +426,29 @@ function renderIn(win: Window): void {
     jobs.length > 1 ? h(doc, 'span', { class: 'cnt' }, running ? t.countRunning(running) : t.countAll(jobs.length)) : null,
     h(doc, 'button', { class: 'x', title: t.close, 'aria-label': t.close, onclick: () => close(true) }, '×'),
   )
+  const reportableFailed = jobs.filter((j) => j.stage === 'fail' && isReportableFailure(j.failure))
   const body =
     jobs.length === 0
       ? emptyBody(doc)
       : jobs.length === 1
         ? card(doc, jobs[0]!)
-        : [h(doc, 'div', { class: 'list' }, jobs.map((j) => row(doc, j, repeated.has(j.pdfID))))]
+        : [
+            h(doc, 'div', { class: 'list' }, jobs.map((j) => row(doc, j, repeated.has(j.pdfID)))),
+            reportableFailed.length
+              ? h(
+                  doc,
+                  'div',
+                  { class: 'list-foot' },
+                  h(doc, 'span', {}, t.batchFailCount(reportableFailed.length)),
+                  h(
+                    doc,
+                    'button',
+                    { class: 'lnk', onclick: () => openReportDialog({ trigger: 'batch', jobs: reportableFailed }) },
+                    t.reportIssue,
+                  ),
+                )
+              : null,
+          ]
   const root = h(
     doc,
     'div',

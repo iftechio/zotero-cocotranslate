@@ -1,5 +1,6 @@
 import type { Locale } from './i18n/index.ts'
 import type { ApiConfig } from './api/http.ts'
+import { pushLog } from './diag/log-buffer.ts'
 
 export const PREF = 'extensions.cocotranslate.'
 
@@ -44,5 +45,6 @@ export function webURL(path: string): string {
 }
 
 export function log(message: string): void {
+  pushLog(message)
   Zotero.debug(`[椰子翻译] ${message}`)
 }

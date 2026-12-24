@@ -19,6 +19,7 @@ import { glossariesFor } from '../translate/glossary-selection.ts'
 import { GLOSSARY_PAGE, openWebPage } from '../web.ts'
 import { h } from './dom.ts'
 import { openLogin } from './login-dialog.ts'
+import { openReportDialog } from './report-dialog.ts'
 
 const PANE_ID = 'cocotranslate-pane'
 const DISCORD_INVITE_URL = 'https://discord.gg/Kg96MAqcdr'
@@ -131,6 +132,7 @@ function render(root: Element): void {
       'div',
       { class: 'cc-foot' },
       h(doc, 'span', {}, t.version(__VERSION__)),
+      h(doc, 'button', { class: 'cc-quiet', onclick: () => openReportDialog({ trigger: 'settings' }) }, t.exportDiagnostic),
       h(doc, 'button', { class: 'cc-quiet', onclick: () => Zotero.launchURL(webURL('/privacy')) }, t.privacy),
     ),
   ]

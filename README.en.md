@@ -31,6 +31,10 @@ Works with Zotero 7, 8, 9, 10 and 11. A step-by-step guide is at [cocotranslate.
 
 Right-click a paper › CocoTranslate › Bilingual PDF / Translation-only PDF. Several papers can be selected at once.
 
+## Privacy
+
+This plugin does not collect or send telemetry in the background. Diagnostic data is only uploaded when you explicitly click “Report issue” or “Export diagnostic report” and confirm sending, and is automatically scrubbed of paper text, titles, filenames, local paths, and credentials. See the [Privacy Policy](https://cocotranslate.com/en/privacy).
+
 ## License
 
 [MIT](LICENSE)

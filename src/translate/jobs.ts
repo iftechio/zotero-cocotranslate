@@ -30,8 +30,8 @@ import { isSignedIn, LoginRequired, onSessionChange } from '../auth/session.ts'
 import { log, pref, setPref } from '../env.ts'
 import { loadGlossaries } from '../glossaries.ts'
 import { modelName, modelTier } from '../settings.ts'
-import { admitFailure, MAX_MB, MAX_PAGES, runFailure, type Failure, type FailureFacts } from './errors.ts'
-import { filenameFromDisposition, filenameFromSignedURL, resultFilename } from './filename.ts'
+import { admitFailure, MAX_MB, MAX_PAGES, retryStrategyFor, runFailure, type Failure, type FailureFacts, type FailureKey } from './errors.ts'
+import { filenameFromDisposition, filenameFromSignedURL, resultFilename, safeFilename } from './filename.ts'
 import { sameSelection, selectionFor } from './glossary-selection.ts'
 import { existingOutput, saveOutput, type Reuse } from './outputs.ts'
 import { uploadPdf, UploadError } from './upload.ts'
@@ -53,11 +53,36 @@ export type Stage =
   | 'skip'
 export const RUNNING: ReadonlySet<Stage> = new Set(['upload', 'queue', 'translate', 'fetch', 'save'])
 
+export interface JobErrorInfo {
+  name: string
+  code: string | null
+  httpStatus: number | null
+  targetHost: string | null
+  message: string
+  stack: string | null
+}
+
+export interface JobDiagnostic {
+  stage: Stage
+  failureKey: FailureKey
+  taskCompleted: boolean
+  fileSizeBytes?: number
+  filenameLen: number
+  filenameHasNonAscii: boolean
+  libraryType?: string
+  libraryEditable?: boolean
+  hasParentItem: boolean
+  error: JobErrorInfo
+}
+
 export interface Job {
   id: string
   pdfID: number
   title: string
   filename: string
+  /** actual downloaded output filename (used for diagnostic scrubbing, never uploaded) */
+  outputFilename?: string
+  fileSizeBytes?: number
   /** the source PDF has no parent item, so the translation is saved next to it instead of under a parent */
   standalone: boolean
   mode: Mode
@@ -70,6 +95,7 @@ export interface Job {
   waitSec?: number
   taskId?: string
   failure?: Failure
+  diagnostic?: JobDiagnostic
   /** server-side retries used / allowed */
   retries: number
   maxRetries: number
@@ -98,6 +124,7 @@ export interface Job {
 
 const POLL_MS = 2500
 const OFFLINE_POLL_MS = 5000
+const DOWNLOAD_RETRIES = 2
 /** a selection of several papers checks the glossaries once */
 const GLOSSARY_MAX_AGE_MS = 10_000
 
@@ -263,9 +290,141 @@ export function addSkipped(item: ZoteroItem, mode: Mode, why: SkipReason, existi
 
 class DownloadError extends Error {
   readonly status: number
-  constructor(status: number) {
+  readonly targetHost: string | null
+  constructor(status: number, targetHost: string | null = null) {
     super(`download ${status}`)
+    this.name = 'DownloadError'
     this.status = status
+    this.targetHost = targetHost
+  }
+}
+
+class DeliveryError extends Error {
+  readonly kind: 'download' | 'save'
+  override readonly cause: unknown
+  readonly targetHost: string | null
+  readonly httpStatus: number | null
+
+  constructor(kind: 'download' | 'save', cause: unknown, targetHost: string | null = null, httpStatus: number | null = null) {
+    super(`${kind} failed`)
+    this.name = 'DeliveryError'
+    this.kind = kind
+    this.cause = cause
+    this.targetHost = targetHost
+    this.httpStatus = httpStatus
+  }
+}
+
+const shortId = (id: string | undefined): string => (id ? id.slice(0, 8) : 'none')
+
+function safeHost(url: string): string | null {
+  try {
+    return new URL(url).host || null
+  } catch {
+    return null
+  }
+}
+
+function errorSummary(e: unknown): string {
+  if (e instanceof ApiError) return `ApiError(${e.status} ${e.code}): ${e.message}`
+  if (e && typeof e === 'object') {
+    const err = e as { name?: unknown; message?: unknown }
+    if (typeof err.message === 'string' && err.message) {
+      const name = typeof err.name === 'string' && err.name ? err.name : 'Error'
+      return `${name}: ${err.message}`
+    }
+  }
+  return String(e)
+}
+
+/** Extracts error fields across Zotero/Firefox JS compartments where `instanceof Error` can be false. */
+export function extractErrorInfo(
+  e: unknown,
+  targetHost: string | null = null,
+  httpStatus: number | null = null,
+): JobErrorInfo {
+  if (e instanceof ApiError) {
+    return {
+      name: e.name,
+      code: e.code,
+      httpStatus: httpStatus ?? e.status,
+      targetHost,
+      message: e.message || e.code,
+      stack: e.stack ?? null,
+    }
+  }
+  if (e instanceof DownloadError) {
+    return {
+      name: e.name,
+      code: null,
+      httpStatus: httpStatus ?? e.status,
+      targetHost: targetHost ?? e.targetHost,
+      message: e.message,
+      stack: e.stack ?? null,
+    }
+  }
+  if (e && typeof e === 'object') {
+    const err = e as { name?: unknown; message?: unknown; stack?: unknown; code?: unknown; result?: unknown }
+    const name = typeof err.name === 'string' && err.name ? err.name : 'Error'
+    const rawCode = err.code ?? err.result
+    const code = typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode) : null
+    const message = typeof err.message === 'string' && err.message ? err.message : String(e)
+    const stack = typeof err.stack === 'string' && err.stack ? err.stack : null
+    return { name, code, httpStatus, targetHost, message, stack }
+  }
+  return {
+    name: 'Error',
+    code: null,
+    httpStatus,
+    targetHost,
+    message: String(e),
+    stack: null,
+  }
+}
+
+function makeDiagnostic(
+  job: Job,
+  stage: Stage,
+  failureKey: FailureKey,
+  taskCompleted: boolean,
+  error: JobErrorInfo | unknown,
+  targetHost: string | null = null,
+  httpStatus: number | null = null,
+): JobDiagnostic {
+  let libraryType: string | undefined
+  let libraryEditable: boolean | undefined
+  try {
+    const pdf = Zotero.Items.get(job.pdfID)
+    if (pdf) {
+      const lib = Zotero.Libraries.get?.(pdf.libraryID)
+      if (lib) {
+        if (typeof lib.libraryType === 'string') libraryType = lib.libraryType
+        if (typeof lib.editable === 'boolean') libraryEditable = lib.editable
+      }
+      if (libraryEditable === undefined) libraryEditable = Zotero.Libraries.isEditable(pdf.libraryID)
+    }
+  } catch {}
+  const info: JobErrorInfo =
+    error &&
+    !(error instanceof Error) &&
+    typeof error === 'object' &&
+    'name' in error &&
+    'message' in error &&
+    'httpStatus' in error &&
+    'targetHost' in error
+      ? (error as JobErrorInfo)
+      : extractErrorInfo(error, targetHost, httpStatus)
+  return {
+    stage,
+    failureKey,
+    taskCompleted,
+    ...(job.fileSizeBytes !== undefined ? { fileSizeBytes: job.fileSizeBytes } : {}),
+    filenameLen: job.filename.length,
+    filenameHasNonAscii: /[^\x00-\x7f]/.test(job.filename),
+    ...(libraryType !== undefined ? { libraryType } : {}),
+    ...(libraryEditable !== undefined ? { libraryEditable } : {}),
+    hasParentItem: !job.standalone,
+    error: info,
   }
 }
 
@@ -306,14 +465,15 @@ async function run(job: Job): Promise<void> {
       } catch (e) {
         if (e instanceof LoginRequired) {
           if (signal.aborted) return
+          const resumeStage: Stage = job.stage === 'fetch' ? 'fetch' : job.taskId ? 'queue' : 'upload'
           update(job, { stage: 'login' })
           await waitForSignIn(signal)
           // with a task, pick it up where it is
-          update(job, { stage: job.taskId ? 'queue' : 'upload' })
+          update(job, { stage: resumeStage })
           continue
         }
-        if (job.reusedFrom && !signal.aborted && isGone(e)) {
-          log(`cannot take ${job.mode} from task ${job.reusedFrom}: ${String(e)}`)
+        if (job.reusedFrom && !signal.aborted && isGone(e instanceof DeliveryError ? e.cause : e)) {
+          log(`cannot take ${job.mode} from task ${job.reusedFrom}: ${errorSummary(e instanceof DeliveryError ? e.cause : e)}`)
           update(job, { taskId: undefined, reusedFrom: undefined, glossary: undefined, stage: 'upload', fraction: 0 })
           continue
         }
@@ -322,11 +482,39 @@ async function run(job: Job): Promise<void> {
     }
   } catch (e) {
     if (signal.aborted) return
-    if (e instanceof ApiError) update(job, { stage: 'fail', failure: admitFailure(e, modelFacts(job)) })
-    else if (e instanceof UploadError) update(job, { stage: 'fail', failure: { key: 'network', facts: {} } })
-    else {
+    const failStage = job.stage
+    if (e instanceof DeliveryError) {
+      Zotero.logError(e.cause)
+      log(`${e.kind} failed (task ${shortId(job.taskId)}): ${errorSummary(e.cause)}`)
+      update(job, {
+        stage: 'fail',
+        failure: { key: e.kind, facts: {} },
+        diagnostic: makeDiagnostic(job, e.kind === 'download' ? 'fetch' : 'save', e.kind, true, e.cause, e.targetHost, e.httpStatus),
+      })
+    } else if (e instanceof ApiError) {
+      const failure = admitFailure(e, modelFacts(job))
+      log(`${failStage} api error (${e.status} ${e.code}): ${e.message}`)
+      update(job, {
+        stage: 'fail',
+        failure,
+        diagnostic: makeDiagnostic(job, failStage, failure.key, false, e, null, e.status),
+      })
+    } else if (e instanceof UploadError) {
+      log(`upload failed: ${e.message}`)
+      update(job, {
+        stage: 'fail',
+        failure: { key: 'network', facts: {} },
+        diagnostic: makeDiagnostic(job, 'upload', 'network', false, e),
+      })
+    } else {
       Zotero.logError(e)
-      update(job, { stage: 'fail', failure: { key: job.taskId ? 'internal' : 'network', facts: {} } })
+      const key: FailureKey = job.taskId ? 'internal' : 'network'
+      log(`${failStage} unexpected error: ${errorSummary(e)}`)
+      update(job, {
+        stage: 'fail',
+        failure: { key, facts: {} },
+        diagnostic: makeDiagnostic(job, failStage, key, false, e),
+      })
     }
   } finally {
     aborts.delete(job.id)
@@ -358,6 +546,7 @@ async function admit(job: Job, signal: AbortSignal): Promise<void> {
   const path = pdf ? await pdf.getFilePathAsync() : false
   if (!pdf || !path) return update(job, { stage: 'fail', failure: { key: 'missing', facts: {} } })
   const { size } = await IOUtils.stat(path)
+  job.fileSizeBytes = size
   if (size > MAX_MB * 1024 * 1024) return update(job, { stage: 'fail', failure: { key: 'size', facts: {} } })
   const pages = await pageCount(pdf)
   if (signal.aborted) return
@@ -399,9 +588,23 @@ function applyTask(job: Job, task: PdfTask): void {
     case 'TRANSLATING':
       Object.assign(patch, { stage: 'translate', fraction: Math.max(0, Math.min(1, (task.progress ?? 0) / 100)) })
       break
-    case 'FAILED':
-      Object.assign(patch, { stage: 'fail', failure: runFailure(task.errorCode) })
+    case 'FAILED': {
+      const failure = runFailure(task.errorCode)
+      log(`task ${shortId(task.id)} failed on server (code=${task.errorCode ?? 'UNKNOWN'})`)
+      Object.assign(patch, {
+        stage: 'fail',
+        failure,
+        diagnostic: makeDiagnostic(job, 'translate', failure.key, false, {
+          name: 'TaskError',
+          code: task.errorCode ?? null,
+          httpStatus: null,
+          targetHost: null,
+          message: `Backend ended FAILED (code=${task.errorCode ?? 'UNKNOWN'})`,
+          stack: null,
+        }),
+      })
       break
+    }
     case 'CANCELLED':
       Object.assign(patch, { stage: 'cancelled' })
       break
@@ -429,26 +632,59 @@ async function follow(job: Job, signal: AbortSignal): Promise<void> {
   }
   if (signal.aborted || job.stage !== 'fetch') return
 
-  const { url } = await getDownloadURL(job.taskId!, job.mode)
-  const response = await fetch(url, { signal, credentials: 'omit' })
-  if (!response.ok) throw new DownloadError(response.status)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  const filename =
-    filenameFromDisposition(response.headers.get('Content-Disposition')) ??
-    filenameFromSignedURL(url) ??
-    resultFilename(job.filename, job.mode)
+  let bytes: Uint8Array | null = null
+  let filename = ''
+  let lastHost: string | null = null
+  let lastErr: unknown
+  for (let attempt = 0; attempt <= DOWNLOAD_RETRIES; attempt++) {
+    try {
+      const { url } = await getDownloadURL(job.taskId!, job.mode)
+      lastHost = safeHost(url)
+      const response = await fetch(url, { signal, credentials: 'omit' })
+      if (!response.ok) throw new DownloadError(response.status, lastHost)
+      bytes = new Uint8Array(await response.arrayBuffer())
+      filename =
+        filenameFromDisposition(response.headers.get('Content-Disposition')) ??
+        filenameFromSignedURL(url) ??
+        resultFilename(job.filename, job.mode)
+      job.outputFilename = safeFilename(filename)
+      break
+    } catch (e) {
+      if (signal.aborted) return
+      if (e instanceof LoginRequired) throw e
+      if (job.reusedFrom && isGone(e)) throw e
+      lastErr = e
+      const nonRetryableApi = e instanceof ApiError && !e.isNetwork && e.status < 500 && e.status !== 429
+      if (nonRetryableApi || attempt === DOWNLOAD_RETRIES) {
+        const status = e instanceof DownloadError || e instanceof ApiError ? e.status : 0
+        throw new DeliveryError('download', e, lastHost, status)
+      }
+      log(`download attempt ${attempt + 1} failed (${errorSummary(e)}); retrying`)
+      await sleep(800 * (attempt + 1), signal)
+      if (signal.aborted) return
+    }
+  }
+  if (!bytes) throw new DeliveryError('download', lastErr ?? new Error('empty download'), lastHost, 0)
+  log(`fetch ok (${bytes.byteLength} B, host=${lastHost ?? 'unknown'})`)
 
   update(job, { stage: 'save' })
-  const pdf = Zotero.Items.get(job.pdfID)
-  if (!pdf) throw new Error('source item is gone')
-  const att = await saveOutput(pdf, filename, bytes, {
-    mode: job.mode,
-    lang: job.lang,
-    model: job.model,
-    taskId: job.taskId!,
-    glossary: job.glossary,
-  })
-  log(`saved ${filename} as item ${att.id}`)
+  let pdf: ZoteroItem | false
+  let att: ZoteroItem
+  try {
+    pdf = Zotero.Items.get(job.pdfID)
+    if (!pdf) throw new Error('source item is gone')
+    att = await saveOutput(pdf, filename, bytes, {
+      mode: job.mode,
+      lang: job.lang,
+      model: job.model,
+      taskId: job.taskId!,
+      glossary: job.glossary,
+    })
+  } catch (e) {
+    if (signal.aborted) return
+    throw new DeliveryError('save', e)
+  }
+  log(`saved output (${job.mode}, len=${filename.length}) as item ${att.id}`)
   const replaced = job.replaces ? await retire(job.replaces) : undefined
   update(job, { stage: 'done', resultID: att.id, replaced })
   if (job.retranslate) replaceOtherMode(job, pdf)
@@ -505,26 +741,36 @@ export async function cancel(job: Job): Promise<void> {
   }
 }
 
-/** Retry after a failure: on the server for failed tasks, from the start for refusals. */
+/** Retry after a failure: resume delivery for completed tasks, retry on server for failed tasks, or start over for refusals. */
 export async function retry(job: Job): Promise<void> {
-  if (job.reusedFrom) {
-    update(job, { taskId: job.reusedFrom, failure: undefined, stage: isSignedIn() ? 'fetch' : 'login' })
+  const strategy = retryStrategyFor(job)
+  if (strategy === 'reuse') {
+    update(job, { taskId: job.reusedFrom, failure: undefined, diagnostic: undefined, stage: isSignedIn() ? 'fetch' : 'login' })
     void run(job)
     return
   }
-  if (job.taskId && job.stage === 'fail' && job.failure && job.retries < job.maxRetries) {
+  if (strategy === 'deliver') {
+    update(job, { failure: undefined, diagnostic: undefined, stage: isSignedIn() ? 'fetch' : 'login' })
+    void run(job)
+    return
+  }
+  if (strategy === 'server') {
     try {
-      const task = await retryTask(job.taskId)
-      update(job, { failure: undefined })
+      const task = await retryTask(job.taskId!)
+      update(job, { failure: undefined, diagnostic: undefined })
       applyTask(job, task)
       void run(job)
     } catch (e) {
-      if (e instanceof ApiError) update(job, { failure: admitFailure(e, modelFacts(job)) })
-      else Zotero.logError(e)
+      if (e instanceof ApiError) {
+        const failure = admitFailure(e, modelFacts(job))
+        update(job, { failure, diagnostic: makeDiagnostic(job, 'fail', failure.key, false, e, null, e.status) })
+      } else {
+        Zotero.logError(e)
+      }
     }
     return
   }
-  update(job, { taskId: undefined, failure: undefined, stage: isSignedIn() ? 'upload' : 'login', fraction: 0 })
+  update(job, { taskId: undefined, failure: undefined, diagnostic: undefined, stage: isSignedIn() ? 'upload' : 'login', fraction: 0 })
   void run(job)
 }
 

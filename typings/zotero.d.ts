@@ -77,9 +77,15 @@ interface ZoteroGlobal {
   CocoTranslate?: unknown
   version: string
   locale: string
+  oscpu?: string
+  isWin?: boolean
+  isMac?: boolean
+  isLinux?: boolean
   initializationPromise: Promise<void>
   debug(message: string, level?: number): void
   logError(error: unknown): void
+  getErrors?(asStrings?: boolean): unknown[]
+  DataDirectory?: { dir?: string }
   launchURL(url: string): void
   getMainWindow(): ZoteroMainWindow | null
   getMainWindows(): ZoteroMainWindow[]
@@ -109,6 +115,7 @@ interface ZoteroGlobal {
   }
   Libraries: {
     isEditable(libraryID: number): boolean
+    get?(libraryID: number): { libraryType?: string; editable?: boolean } | false
   }
   Reader: {
     open(itemID: number, location?: unknown, options?: { openInWindow?: boolean; allowDuplicate?: boolean }): Promise<unknown>
@@ -192,6 +199,14 @@ declare const Services: {
   scriptSecurityManager: {
     getSystemPrincipal(): unknown
   }
+  appinfo?: {
+    OS?: string
+    version?: string
+    XPCOMABI?: string
+  }
+  dirsvc?: {
+    get(prop: string, iface: unknown): { path?: string }
+  }
 }
 
 interface XpcomObject {
@@ -232,6 +247,8 @@ declare const PathUtils: {
   join(...parts: string[]): string
   filename(path: string): string
   tempDir: string
+  homeDir?: string
+  profileDir?: string
 }
 
 interface ZoteroReader {

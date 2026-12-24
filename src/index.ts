@@ -13,6 +13,7 @@ import { addMenu, removeMenu } from './ui/menu.ts'
 import { addStyles, removeFrom, render, showPopup, watchJobs } from './ui/popup.ts'
 import { openLogin } from './ui/login-dialog.ts'
 import { registerReaderButton } from './ui/reader-button.ts'
+import { closeReportDialog, openReportDialog } from './ui/report-dialog.ts'
 import { mount, openSettings, registerSettingsPane, unmount } from './ui/settings-pane.ts'
 import { addToolbarButton, removeToolbarButton, watchToolbar } from './ui/toolbar.ts'
 
@@ -72,6 +73,7 @@ const hooks = {
 
   onShutdown(): void {
     jobs.stopAll()
+    closeReportDialog()
     for (const off of cleanups.splice(0)) off()
     for (const win of Zotero.getMainWindows()) hooks.onMainWindowUnload(win)
     unregisterCallbackEndpoint()
@@ -84,5 +86,5 @@ Zotero.CocoTranslate = {
   // called from addon/content/settings.js
   settings: { mount, unmount },
   // for Zotero's Run JavaScript window while developing
-  api: { jobs, startLogin, openLogin, signOut, isSignedIn, showPopup, openSettings },
+  api: { jobs, startLogin, openLogin, signOut, isSignedIn, showPopup, openSettings, openReportDialog },
 }

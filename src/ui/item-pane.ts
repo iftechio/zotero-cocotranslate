@@ -24,9 +24,14 @@ const when = (iso: string) =>
 /** refresh() of every section on screen (one per window, two with a reader tab open) */
 const refreshers = new Map<HTMLElement, () => Promise<void>>()
 
-const shows = (item: ZoteroItem) => item.isRegularItem() || (item.isAttachment() && item.isPDFAttachment())
+export const shows = (item: ZoteroItem | null | undefined): item is ZoteroItem =>
+  Boolean(item && !item.isFeedItem && (item.isRegularItem() || (item.isAttachment() && item.isPDFAttachment())))
 
-function render(doc: Document, body: HTMLElement, item: ZoteroItem): void {
+function render(doc: Document, body: HTMLElement, item: ZoteroItem | null | undefined): void {
+  if (!shows(item)) {
+    body.replaceChildren()
+    return
+  }
   const pdf = item.isAttachment() ? item : firstSourcePdf(item)
   const content =
     item.isAttachment() && isOutput(item)
@@ -176,8 +181,9 @@ export function registerItemPane(): () => void {
     pluginID: 'cocotranslate@cocotranslate.com',
     header: { l10nID: 'cocotranslate-section-header', icon: 'chrome://cocotranslate/content/icons/coco-16.svg' },
     sidenav: { l10nID: 'cocotranslate-section-sidenav', icon: 'chrome://cocotranslate/content/icons/coco-20.svg' },
-    onInit: ({ body, refresh }) => {
+    onInit: ({ body, item, refresh, setEnabled }) => {
       refreshers.set(body, refresh)
+      setEnabled?.(shows(item))
     },
     onDestroy: ({ body }) => {
       refreshers.delete(body)

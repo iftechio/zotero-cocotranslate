@@ -19,6 +19,7 @@ interface ZoteroItem {
   attachmentFilename: string
   dateAdded?: string
   deleted: boolean
+  isFeedItem?: boolean
   isRegularItem(): boolean
   isNote(): boolean
   isAttachment(): boolean
@@ -269,7 +270,7 @@ interface ItemPaneSectionProps {
   paneID: string
   doc: Document
   body: HTMLDivElement
-  item: ZoteroItem
+  item?: ZoteroItem | null
   tabType: string
   editable: boolean
   setEnabled(enabled: boolean): void

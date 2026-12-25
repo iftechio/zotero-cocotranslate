@@ -29,7 +29,10 @@ export function resolve(items: ZoteroItem[]): Resolved {
     pdfs.push(pdf)
   }
   for (const item of items) {
-    if (item.isRegularItem()) {
+    if (!item) continue
+    if (item.isFeedItem) {
+      skipped.push({ item, why: 'notPdf' })
+    } else if (item.isRegularItem()) {
       const pdf = firstSourcePdf(item)
       if (pdf) add(pdf)
       else skipped.push({ item, why: 'noPdf' })
@@ -98,6 +101,7 @@ interface Redo {
  * translation into the target language; none, no 重新翻译.
  */
 function redoOf(item: ZoteroItem): Redo | null {
+  if (!item || item.isFeedItem) return null
   if (item.isAttachment() && isOutput(item)) {
     const pdf = sourceOf(item)
     const meta = outputMeta(item)
@@ -144,7 +148,7 @@ export function fillMenu(popup: Element, items: ZoteroItem[]): void {
     return
   }
   if (pdfs.length === 0) {
-    const why = single ? (single.isRegularItem() ? t.menuNoPdfItem : t.menuNotPdf) : t.menuNoPdfAll
+    const why = single ? (!single.isFeedItem && single.isRegularItem() ? t.menuNoPdfItem : t.menuNotPdf) : t.menuNoPdfAll
     item({ label: why, disabled: 'true' })
     return
   }
@@ -168,7 +172,7 @@ function refresh(win: ZoteroMainWindow): void {
   const menu = doc.getElementById(ID)
   const popup = doc.getElementById(`${ID}-popup`)
   if (!menu || !popup) return
-  const items = win.ZoteroPane.getSelectedItems()
+  const items = win.ZoteroPane?.getSelectedItems?.() ?? []
   const { pdfs, skipped } = resolve(items)
   const n = pdfs.length + skipped.length
   menu.setAttribute('label', n > 1 ? t.menuCount(n) : t.brand)

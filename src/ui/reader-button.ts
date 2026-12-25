@@ -30,18 +30,22 @@ function caret(doc: Document): Element {
 function onToolbar({ reader, doc, append }: ReaderToolbarEvent): void {
   try {
     const item = Zotero.Items.get(reader.itemID)
-    if (!item || !item.isPDFAttachment()) return
+    if (!item || item.deleted || !item.isPDFAttachment()) return
+    const liveItem = () => {
+      const current = Zotero.Items.get(reader.itemID)
+      return current && !current.deleted ? current : item
+    }
     if (!doc.getElementById(CSS_ID)) doc.head.append(h(doc, 'style', { id: CSS_ID }, CSS))
     const logo = h(doc, 'img', { src: logoURL, alt: '' })
     if (isOutput(item)) {
       if (!sourceOf(item)) return
-      append(h(doc, 'button', { class: 'toolbar-button cocotranslate-rb', [MARK]: true, onclick: () => openSource(item) }, logo, t.openOriginal))
+      append(h(doc, 'button', { class: 'toolbar-button cocotranslate-rb', [MARK]: true, onclick: () => openSource(liveItem()) }, logo, t.openOriginal))
       return
     }
     const button = h(
       doc,
       'button',
-      { class: 'toolbar-button cocotranslate-rb', [MARK]: true, 'aria-haspopup': 'menu', onclick: () => openMenu(reader, button, item) },
+      { class: 'toolbar-button cocotranslate-rb', [MARK]: true, 'aria-haspopup': 'menu', onclick: () => openMenu(reader, button, liveItem()) },
       logo,
       t.brand,
       caret(doc),

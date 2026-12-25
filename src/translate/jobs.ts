@@ -33,7 +33,7 @@ import { modelName, modelTier } from '../settings.ts'
 import { admitFailure, MAX_MB, MAX_PAGES, retryStrategyFor, runFailure, type Failure, type FailureFacts, type FailureKey } from './errors.ts'
 import { filenameFromDisposition, filenameFromSignedURL, resultFilename, safeFilename } from './filename.ts'
 import { sameSelection, selectionFor } from './glossary-selection.ts'
-import { existingOutput, saveOutput, type Reuse } from './outputs.ts'
+import { existingOutput, rememberItem, resolveCurrentItem, saveOutput, type Reuse } from './outputs.ts'
 import { uploadPdf, UploadError } from './upload.ts'
 
 /** why an item of a multi-item selection was left out */
@@ -196,6 +196,7 @@ export function activeJob(pdfID: number, mode: Mode, lang: string): Job | undefi
 }
 
 function newJob(pdf: ZoteroItem, mode: Mode, lang: string, model: string): Job {
+  rememberItem(pdf)
   return {
     id: randomToken(8),
     pdfID: pdf.id,
@@ -686,9 +687,13 @@ async function follow(job: Job, signal: AbortSignal): Promise<void> {
   }
   log(`saved output (${job.mode}, len=${filename.length}) as item ${att.id}`)
   const replaced = job.replaces ? await retire(job.replaces) : undefined
-  update(job, { stage: 'done', resultID: att.id, replaced })
-  if (job.retranslate) replaceOtherMode(job, pdf)
-  if (pref('autoOpen', false)) void Zotero.Reader.open(att.id)
+  const finalAtt = resolveCurrentItem(att)
+  update(job, { stage: 'done', resultID: finalAtt.id, replaced })
+  if (job.retranslate) {
+    const livePdf = Zotero.Items.get(job.pdfID)
+    if (livePdf && !livePdf.deleted) replaceOtherMode(job, livePdf)
+  }
+  if (pref('autoOpen', false) && Zotero.Items.get(finalAtt.id)) void Zotero.Reader.open(finalAtt.id)
 }
 
 /** Moves a replaced translation to the trash, unless it has annotations. */
@@ -842,12 +847,58 @@ export function resumeSavedJobs(): void {
   for (const s of saved) {
     if (jobs.some((j) => j.id === s.id)) continue
     const pdf = Zotero.Items.get(s.pdfID)
+    if (pdf && !pdf.deleted) rememberItem(pdf)
     const job: Job = { ...s, standalone: !(pdf && pdf.parentItemID), stage: 'queue', fraction: 0, retries: 0, maxRetries: 3, offline: false, confirmCancel: false }
     jobs.push(job)
     log(`resuming task ${s.taskId}`)
     void run(job)
   }
   if (saved.length) changed()
+}
+
+export function isTrackingItem(itemID: number): boolean {
+  return jobs.some(
+    (j) =>
+      j.pdfID === itemID ||
+      j.resultID === itemID ||
+      j.replaces === itemID ||
+      j.alsoReplaces === itemID ||
+      j.existingID === itemID,
+  )
+}
+
+/** Updates active/recent jobs when an attachment-linking plugin replaces an item with a new ID. */
+export function replaceTrackedItem(oldID: number, replacement: ZoteroItem): void {
+  let dirty = false
+  let needsPersist = false
+  for (const job of jobs) {
+    if (job.pdfID === oldID) {
+      job.pdfID = replacement.id
+      job.standalone = !replacement.parentItemID
+      dirty = true
+      needsPersist = true
+    }
+    if (job.resultID === oldID) {
+      job.resultID = replacement.id
+      dirty = true
+    }
+    if (job.replaces === oldID) {
+      job.replaces = replacement.id
+      dirty = true
+      needsPersist = true
+    }
+    if (job.alsoReplaces === oldID) {
+      job.alsoReplaces = replacement.id
+      dirty = true
+      needsPersist = true
+    }
+    if (job.existingID === oldID) {
+      job.existingID = replacement.id
+      dirty = true
+    }
+  }
+  if (needsPersist) persist()
+  if (dirty) changed()
 }
 
 export function stopAll(): void {

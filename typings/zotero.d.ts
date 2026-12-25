@@ -17,6 +17,7 @@ interface ZoteroItem {
   itemType: string
   attachmentContentType: string
   attachmentFilename: string
+  dateAdded?: string
   deleted: boolean
   isRegularItem(): boolean
   isNote(): boolean

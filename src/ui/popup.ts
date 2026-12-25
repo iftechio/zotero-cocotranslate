@@ -121,12 +121,12 @@ function retranslateConfirm(doc: Document, job: Job, sm: boolean): HTMLElement {
 }
 
 function openResult(job: Job): void {
-  if (job.resultID) void Zotero.Reader.open(job.resultID)
+  if (job.resultID && Zotero.Items.get(job.resultID)) void Zotero.Reader.open(job.resultID)
 }
 
 function reveal(job: Job): void {
   const win = Zotero.getMainWindow()
-  if (!win || !job.resultID) return
+  if (!win || !job.resultID || !Zotero.Items.get(job.resultID)) return
   Zotero.Utilities.Internal.activate(win)
   void win.ZoteroPane.selectItem(job.resultID)
 }

@@ -8,6 +8,7 @@ import { watchGlossaries } from './glossaries.ts'
 import { setLocale } from './i18n/index.ts'
 import { loadPlans } from './settings.ts'
 import * as jobs from './translate/jobs.ts'
+import { watchOutputReplacements } from './translate/outputs.ts'
 import { registerItemPane } from './ui/item-pane.ts'
 import { addMenu, removeMenu } from './ui/menu.ts'
 import { addStyles, removeFrom, render, showPopup, watchJobs } from './ui/popup.ts'
@@ -25,7 +26,13 @@ const hooks = {
     log(`starting ${__VERSION__}${__DEV__ ? ' (dev)' : ''} in ${webLocale()}`)
     registerCallbackEndpoint()
     await loadSession()
-    cleanups.push(watchJobs(), watchToolbar(), watchAccount(), watchGlossaries())
+    cleanups.push(
+      watchJobs(),
+      watchOutputReplacements({ isTrackedId: jobs.isTrackingItem, onReplaced: jobs.replaceTrackedItem }),
+      watchToolbar(),
+      watchAccount(),
+      watchGlossaries(),
+    )
     void loadPlans()
     try {
       await registerSettingsPane()

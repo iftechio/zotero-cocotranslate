@@ -171,15 +171,20 @@ async function accessToken(): Promise<string> {
   return current.accessToken
 }
 
-/** An API call as the signed-in user; refreshes once on 401. Throws LoginRequired when there is no session. */
-export async function authedCall<T>(path: string, options: Omit<CallOptions, 'token'> = {}): Promise<T> {
+/** Runs an authenticated request with a valid access token; refreshes once on 401. Throws LoginRequired without a session. */
+export async function withAuthedToken<T>(fn: (token: string) => Promise<T>): Promise<T> {
   const token = await accessToken()
   try {
-    return await callApi<T>(apiConfig(), path, { ...options, token })
+    return await fn(token)
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 401) throw e
     const next = tokens?.accessToken === token ? await refresh() : tokens
     if (!next) throw new LoginRequired()
-    return callApi<T>(apiConfig(), path, { ...options, token: next.accessToken })
+    return fn(next.accessToken)
   }
+}
+
+/** An API call as the signed-in user; refreshes once on 401. Throws LoginRequired when there is no session. */
+export async function authedCall<T>(path: string, options: Omit<CallOptions, 'token'> = {}): Promise<T> {
+  return withAuthedToken((token) => callApi<T>(apiConfig(), path, { ...options, token }))
 }

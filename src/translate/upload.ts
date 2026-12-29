@@ -5,13 +5,39 @@ import { completeUpload, createUploadIntent, type UploadIntent } from '../api/pd
 const PART_CONCURRENCY = 4
 const PART_RETRIES = 2
 
+export interface UploadErrorOptions {
+  /** The signed URL expired; start over with a new intent. */
+  expired?: boolean
+  /** No HTTP response reached us (DNS/NXDOMAIN, firewall, TLS, timeout); proxying via the API can recover. */
+  network?: boolean
+  targetHost?: string | null
+  httpStatus?: number | null
+}
+
 export class UploadError extends Error {
   /** The signed URL expired; start over with a new intent. */
   readonly expired: boolean
-  constructor(message: string, expired = false) {
+  /** The PUT never received an HTTP response from object storage. */
+  readonly network: boolean
+  readonly targetHost: string | null
+  readonly httpStatus: number | null
+
+  constructor(message: string, options: UploadErrorOptions | boolean = {}) {
     super(message)
     this.name = 'UploadError'
-    this.expired = expired
+    const opts: UploadErrorOptions = typeof options === 'boolean' ? { expired: options } : options
+    this.expired = opts.expired ?? false
+    this.network = opts.network ?? false
+    this.targetHost = opts.targetHost ?? null
+    this.httpStatus = opts.httpStatus ?? null
+  }
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host || null
+  } catch {
+    return null
   }
 }
 
@@ -22,20 +48,39 @@ function put(
   onLoaded: (bytes: number) => void,
   signal: AbortSignal,
 ): Promise<string | null> {
+  const targetHost = hostOf(url)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url)
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
     xhr.upload.onprogress = (e) => onLoaded(e.loaded)
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.getResponseHeader('ETag'))
-      else reject(new UploadError(`PUT ${xhr.status}`, xhr.status === 403))
-    }
-    xhr.onerror = () => reject(new UploadError('PUT network error'))
-    xhr.ontimeout = () => reject(new UploadError('PUT timeout'))
+
     const abort = () => xhr.abort()
+    const cleanup = () => signal.removeEventListener('abort', abort)
     signal.addEventListener('abort', abort, { once: true })
-    xhr.onabort = () => reject(signal.reason ?? new Error('aborted'))
+
+    xhr.onload = () => {
+      cleanup()
+      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.getResponseHeader('ETag'))
+      else reject(new UploadError(`PUT ${xhr.status}`, { expired: xhr.status === 403, targetHost, httpStatus: xhr.status }))
+    }
+    xhr.onerror = () => {
+      cleanup()
+      reject(new UploadError('PUT network error', { network: true, targetHost, httpStatus: 0 }))
+    }
+    xhr.ontimeout = () => {
+      cleanup()
+      reject(new UploadError('PUT timeout', { network: true, targetHost, httpStatus: 0 }))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    if (signal.aborted) {
+      cleanup()
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
     xhr.send(body as Uint8Array<ArrayBuffer>)
   })
 }
@@ -55,7 +100,7 @@ async function putWithRetry(
     } catch (e) {
       if (signal.aborted || (e instanceof UploadError && e.expired)) throw e
       last = e
-      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
+      if (attempt < PART_RETRIES) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
     }
   }
   throw last
@@ -94,7 +139,7 @@ async function putAll(
         },
         signal,
       )
-      if (!etag) throw new UploadError(`part ${part.partNumber} without ETag`)
+      if (!etag) throw new UploadError(`part ${part.partNumber} without ETag`, { targetHost: hostOf(part.url) })
       etags.push({ partNumber: part.partNumber, etag })
     }
   }

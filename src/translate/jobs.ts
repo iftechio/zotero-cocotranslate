@@ -17,17 +17,20 @@ import { ApiError } from '../api/http.ts'
 import {
   cancelTask,
   createTask,
+  downloadResultViaProxy,
   getDownloadURL,
   getTask,
   retryTask,
+  uploadTaskViaProxy,
   type Mode,
   type PdfTask,
+  type TaskConfig,
   type TaskGlossary,
 } from '../api/pdf.ts'
 import { isSubscriber } from '../account.ts'
 import { randomToken } from '../auth/pkce.ts'
 import { isSignedIn, LoginRequired, onSessionChange } from '../auth/session.ts'
-import { log, pref, setPref } from '../env.ts'
+import { log, pref, setPref, siteURL } from '../env.ts'
 import { loadGlossaries } from '../glossaries.ts'
 import { modelName, modelTier } from '../settings.ts'
 import { admitFailure, MAX_MB, MAX_PAGES, retryStrategyFor, runFailure, type Failure, type FailureFacts, type FailureKey } from './errors.ts'
@@ -364,6 +367,16 @@ export function extractErrorInfo(
       stack: e.stack ?? null,
     }
   }
+  if (e instanceof UploadError) {
+    return {
+      name: e.name,
+      code: null,
+      httpStatus: httpStatus ?? e.httpStatus,
+      targetHost: targetHost ?? e.targetHost,
+      message: e.message,
+      stack: e.stack ?? null,
+    }
+  }
   if (e && typeof e === 'object') {
     const err = e as { name?: unknown; message?: unknown; stack?: unknown; code?: unknown; result?: unknown }
     const name = typeof err.name === 'string' && err.name ? err.name : 'Error'
@@ -438,6 +451,27 @@ const isTransient = (e: unknown) => e instanceof ApiError && (e.isNetwork || e.s
 const isGone = (e: unknown) =>
   (e instanceof ApiError && !e.isNetwork && e.status < 500 && e.status !== 429) || (e instanceof DownloadError && e.status < 500)
 
+/** True when direct upload to object storage failed at the network/intent layer, so proxying via the API can recover. */
+export function shouldFallbackUpload(e: unknown): boolean {
+  if (e instanceof UploadError) return e.network
+  return e instanceof ApiError && (e.status === 404 || e.status >= 500)
+}
+
+/** True when direct download from object storage failed after signing succeeded, so proxying via the API can recover. */
+export function shouldFallbackDownload(e: unknown, gotSignedUrl: boolean): boolean {
+  if (!gotSignedUrl) return false
+  if (e instanceof DownloadError) return e.status === 403 || e.status >= 500
+  return !(e instanceof ApiError) && !(e instanceof LoginRequired)
+}
+
+function apiHost(): string | null {
+  try {
+    return safeHost(siteURL())
+  } catch {
+    return null
+  }
+}
+
 /** what a refusal names: the model asked for and its quota bucket */
 const modelFacts = (job: Job): FailureFacts => ({ modelName: modelName(job.model), tier: modelTier(job.model) })
 
@@ -498,14 +532,14 @@ async function run(job: Job): Promise<void> {
       update(job, {
         stage: 'fail',
         failure,
-        diagnostic: makeDiagnostic(job, failStage, failure.key, false, e, null, e.status),
+        diagnostic: makeDiagnostic(job, failStage, failure.key, false, e, apiHost(), e.status),
       })
     } else if (e instanceof UploadError) {
-      log(`upload failed: ${e.message}`)
+      log(`upload failed (host=${e.targetHost ?? 'unknown'}): ${e.message}`)
       update(job, {
         stage: 'fail',
         failure: { key: 'network', facts: {} },
-        diagnostic: makeDiagnostic(job, 'upload', 'network', false, e),
+        diagnostic: makeDiagnostic(job, 'upload', 'network', false, e, e.targetHost, e.httpStatus),
       })
     } else {
       Zotero.logError(e)
@@ -555,15 +589,28 @@ async function admit(job: Job, signal: AbortSignal): Promise<void> {
 
   update(job, { stage: 'upload', fraction: 0, failure: undefined })
   const bytes = await IOUtils.read(path)
-  const objectKey = await uploadPdf(job.filename, bytes, (f) => update(job, { fraction: f }), signal)
-  if (signal.aborted) return
-  const task = await createTask(objectKey, job.filename, {
+  const taskConfig: TaskConfig = {
     sourceLang: 'auto',
     targetLang: job.lang,
     model: job.model,
     ...(job.retranslate ? { retranslate: true } : {}),
-  })
-  log(`task ${task.id} created for item ${job.pdfID} (${job.mode}${job.retranslate ? ', again' : ''})`)
+  }
+  let objectKey: string | null = null
+  try {
+    objectKey = await uploadPdf(job.filename, bytes, (f) => update(job, { fraction: f }), signal)
+  } catch (e) {
+    if (signal.aborted) return
+    if (!shouldFallbackUpload(e)) throw e
+    const host = e instanceof UploadError && e.targetHost ? `, host=${e.targetHost}` : ''
+    log(`direct upload failed (${errorSummary(e)}${host}); falling back to proxy upload`)
+    update(job, { fraction: 0 })
+  }
+  if (signal.aborted) return
+  const task = objectKey
+    ? await createTask(objectKey, job.filename, taskConfig)
+    : await uploadTaskViaProxy(job.filename, bytes, taskConfig, (f) => update(job, { fraction: f }), signal)
+  if (signal.aborted) return
+  log(`task ${task.id} created for item ${job.pdfID} (${job.mode}${job.retranslate ? ', again' : ''}${objectKey ? '' : ', via proxy'})`)
   update(job, { taskId: task.id })
   applyTask(job, task)
 }
@@ -637,9 +684,13 @@ async function follow(job: Job, signal: AbortSignal): Promise<void> {
   let filename = ''
   let lastHost: string | null = null
   let lastErr: unknown
+  let lastGotSignedUrl = false
+  let viaProxy = false
   for (let attempt = 0; attempt <= DOWNLOAD_RETRIES; attempt++) {
+    let gotSignedUrl = false
     try {
       const { url } = await getDownloadURL(job.taskId!, job.mode)
+      gotSignedUrl = true
       lastHost = safeHost(url)
       const response = await fetch(url, { signal, credentials: 'omit' })
       if (!response.ok) throw new DownloadError(response.status, lastHost)
@@ -655,18 +706,45 @@ async function follow(job: Job, signal: AbortSignal): Promise<void> {
       if (e instanceof LoginRequired) throw e
       if (job.reusedFrom && isGone(e)) throw e
       lastErr = e
+      lastGotSignedUrl = gotSignedUrl
       const nonRetryableApi = e instanceof ApiError && !e.isNetwork && e.status < 500 && e.status !== 429
-      if (nonRetryableApi || attempt === DOWNLOAD_RETRIES) {
-        const status = e instanceof DownloadError || e instanceof ApiError ? e.status : 0
-        throw new DeliveryError('download', e, lastHost, status)
+      if (nonRetryableApi) {
+        throw new DeliveryError('download', e, lastHost ?? apiHost(), e.status)
       }
-      log(`download attempt ${attempt + 1} failed (${errorSummary(e)}); retrying`)
-      await sleep(800 * (attempt + 1), signal)
-      if (signal.aborted) return
+      if (attempt < DOWNLOAD_RETRIES) {
+        log(`download attempt ${attempt + 1} failed (${errorSummary(e)}); retrying`)
+        await sleep(800 * (attempt + 1), signal)
+        if (signal.aborted) return
+      }
     }
   }
-  if (!bytes) throw new DeliveryError('download', lastErr ?? new Error('empty download'), lastHost, 0)
-  log(`fetch ok (${bytes.byteLength} B, host=${lastHost ?? 'unknown'})`)
+  if (!bytes && shouldFallbackDownload(lastErr, lastGotSignedUrl)) {
+    log(`direct download failed (host=${lastHost ?? 'unknown'}: ${errorSummary(lastErr)}); falling back to proxy download`)
+    try {
+      const proxied = await downloadResultViaProxy(job.taskId!, job.mode, signal)
+      if (signal.aborted) return
+      bytes = proxied.bytes
+      filename = filenameFromDisposition(proxied.contentDisposition) ?? resultFilename(job.filename, job.mode)
+      job.outputFilename = safeFilename(filename)
+      lastHost = apiHost()
+      viaProxy = true
+    } catch (proxyErr) {
+      if (signal.aborted) return
+      if (proxyErr instanceof LoginRequired) throw proxyErr
+      if (job.reusedFrom && isGone(proxyErr)) throw proxyErr
+      if (proxyErr instanceof ApiError && proxyErr.status === 404) {
+        log('proxy download endpoint unavailable (404); reporting direct download error')
+      } else {
+        const status = proxyErr instanceof ApiError ? proxyErr.status : 0
+        throw new DeliveryError('download', proxyErr, apiHost(), status)
+      }
+    }
+  }
+  if (!bytes) {
+    const status = lastErr instanceof DownloadError || lastErr instanceof ApiError ? lastErr.status : 0
+    throw new DeliveryError('download', lastErr ?? new Error('empty download'), lastHost ?? apiHost(), status)
+  }
+  log(`fetch ok${viaProxy ? ' via proxy' : ''} (${bytes.byteLength} B, host=${lastHost ?? 'unknown'})`)
 
   update(job, { stage: 'save' })
   let pdf: ZoteroItem | false

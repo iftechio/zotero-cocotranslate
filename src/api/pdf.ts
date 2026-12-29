@@ -1,5 +1,7 @@
-// PDF API: direct upload to object storage, tasks, results.
-import { authedCall } from '../auth/session.ts'
+// PDF API: direct upload to object storage, proxy fallbacks, tasks, results.
+import { authedCall, withAuthedToken } from '../auth/session.ts'
+import { apiConfig } from '../env.ts'
+import { downloadBinary, uploadMultipart, type BinaryDownloadResult } from './http.ts'
 
 export type Mode = 'dual' | 'mono'
 export type TaskStatus = 'PENDING' | 'TRANSLATING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
@@ -64,6 +66,25 @@ export const completeUpload = (objectKey: string, uploadId: string, parts: { par
 export const createTask = (objectKey: string, filename: string, config: TaskConfig) =>
   authedCall<PdfTask>(`${BASE}/tasks`, { body: { objectKey, filename, config }, timeoutMs: 120_000 })
 
+export const uploadTaskViaProxy = (
+  filename: string,
+  bytes: Uint8Array,
+  config: TaskConfig,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
+) =>
+  withAuthedToken((token) =>
+    uploadMultipart<PdfTask>(apiConfig(), `${BASE}/upload`, {
+      file: bytes,
+      filename,
+      fields: { config: JSON.stringify(config) },
+      token,
+      onProgress,
+      signal,
+      timeoutMs: 120_000,
+    }),
+  )
+
 export const getTask = (id: string) => authedCall<PdfTask>(`${BASE}/task/${encodeURIComponent(id)}`)
 
 export const cancelTask = (id: string) => authedCall<unknown>(`${BASE}/task/${encodeURIComponent(id)}/cancel`, { body: {} })
@@ -72,3 +93,12 @@ export const retryTask = (id: string) => authedCall<PdfTask>(`${BASE}/task/${enc
 
 export const getDownloadURL = (id: string, mode: Mode) =>
   authedCall<{ url: string; expiresIn: number }>(`${BASE}/task/${encodeURIComponent(id)}/download/${mode}`)
+
+export const downloadResultViaProxy = (id: string, mode: Mode, signal?: AbortSignal): Promise<BinaryDownloadResult> =>
+  withAuthedToken((token) =>
+    downloadBinary(apiConfig(), `${BASE}/task/${encodeURIComponent(id)}/download/${mode}/file`, {
+      token,
+      signal,
+      timeoutMs: 120_000,
+    }),
+  )
